@@ -314,8 +314,3 @@ export async function pruneOldRows(now = new Date()) {
     await db().delete(campaigns).where(inArray(campaigns.id, ids));
   }
 }
-        and (${progress.status} in ('claimed', 'in_progress') or coalesce(${progress.minutesWatched}, 0) > 0 or coalesce(${progress.subsCurrent}, 0) > 0))`,
-      sql`not exists (select 1 from ${progressHistory} where ${progressHistory.campaignId} = ${campaigns.id})`,
-    ),
-  );
-}
