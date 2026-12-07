@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { campaigns, liveChannels, loginAttempts, progress, progressHistory, rewards, syncRuns, twitchAccounts } from "@/db/schema";
 import { decrypt, encrypt } from "./crypto";
@@ -292,11 +292,28 @@ export async function pruneOldRows(now = new Date()) {
   // The stats page shows at most 90 days.
   await db().delete(progressHistory).where(lt(progressHistory.at, new Date(now.getTime() - 100 * 24 * 60 * 60_000)));
   // Sync stores every channel badge Twitch lists (~1000 a day); ones that ended a week ago untouched
-  // by any account are noise and bloat every progress read. Their progress rows go by cascade.
-  await db().delete(campaigns).where(
-    and(
-      lt(campaigns.endsAt, new Date(now.getTime() - 7 * 24 * 60 * 60_000)),
-      sql`not exists (select 1 from ${progress} where ${progress.campaignId} = ${campaigns.id}
+  // by any account are noise and bloat every progress read. Batches: progress has no campaign_id index,
+  // so one big cascade runs past the statement timeout.
+  const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60_000);
+  for (;;) {
+    const stale = await db()
+      .select({ id: campaigns.id })
+      .from(campaigns)
+      .where(
+        and(
+          lt(campaigns.endsAt, weekAgo),
+          sql`not exists (select 1 from ${progress} where ${progress.campaignId} = ${campaigns.id}
+            and (${progress.status} in ('claimed', 'in_progress') or coalesce(${progress.minutesWatched}, 0) > 0 or coalesce(${progress.subsCurrent}, 0) > 0))`,
+          sql`not exists (select 1 from ${progressHistory} where ${progressHistory.campaignId} = ${campaigns.id})`,
+        ),
+      )
+      .limit(500);
+    if (!stale.length) break;
+    const ids = stale.map((c) => c.id);
+    await db().delete(progress).where(inArray(progress.campaignId, ids));
+    await db().delete(campaigns).where(inArray(campaigns.id, ids));
+  }
+}
         and (${progress.status} in ('claimed', 'in_progress') or coalesce(${progress.minutesWatched}, 0) > 0 or coalesce(${progress.subsCurrent}, 0) > 0))`,
       sql`not exists (select 1 from ${progressHistory} where ${progressHistory.campaignId} = ${campaigns.id})`,
     ),
