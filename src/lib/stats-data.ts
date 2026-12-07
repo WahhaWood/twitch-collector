@@ -1,5 +1,5 @@
 // Loads one user's rows and turns them into stats / plan via the pure functions in stats.ts.
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { campaigns, liveChannels, progress, progressHistory, rewards, skippedCampaigns, syncRuns, twitchAccounts } from "@/db/schema";
 import {
@@ -35,7 +35,8 @@ export async function loadAccounts(userId: number) {
     .orderBy(asc(twitchAccounts.id));
 }
 
-export async function loadItems(accountIds: number[], now = new Date()): Promise<StatItem[]> {
+// `openOnly`: skip campaigns that already ended (the worker and the plan never act on them).
+export async function loadItems(accountIds: number[], now = new Date(), openOnly = false): Promise<StatItem[]> {
   if (!accountIds.length) return [];
   const rows = await db()
     .select({
@@ -58,7 +59,7 @@ export async function loadItems(accountIds: number[], now = new Date()): Promise
     })
     .from(progress)
     .innerJoin(campaigns, eq(campaigns.id, progress.campaignId))
-    .where(inArray(progress.accountId, accountIds));
+    .where(and(inArray(progress.accountId, accountIds), openOnly ? or(isNull(campaigns.endsAt), gt(campaigns.endsAt, now)) : undefined));
   return rows.map((r) => ({ ...r, status: effectiveStatus(r.status, r.endsAt, now) }));
 }
 
@@ -198,6 +199,7 @@ export async function buildPlan(userId: number, now = new Date()) {
   const items = await loadItems(
     accounts.map((a) => a.id),
     now,
+    true,
   );
   const campaignIds = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
   const live = await loadLive(campaignIds, now);

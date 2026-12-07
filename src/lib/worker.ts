@@ -238,7 +238,7 @@ async function tickAccount(a: Account, mine: Streak[], now: number) {
   } catch (e) {
     state.failures++;
     state.retryAt = now + backoffMs(state.failures);
-    const code = e instanceof TwitchError ? e.code : e instanceof Error ? e.message : "unknown";
+    const code = errorCode(e);
     log(a, `error: ${code}, retry in ${Math.round(backoffMs(state.failures) / 1000)} s`);
     state.plannedAt = 0;
     state.watches = [];
@@ -251,6 +251,16 @@ async function tickAccount(a: Account, mine: Streak[], now: number) {
     }
     await setWatching(a.id, [], { state: "error", reason: "error", retryAt: new Date(state.retryAt).toISOString(), detail: code }).catch(() => undefined);
   }
+}
+
+// Drizzle wraps database errors as "Failed query: <sql>"; the reason is in `cause`.
+function errorCode(e: unknown): string {
+  if (e instanceof TwitchError) return e.code;
+  if (!(e instanceof Error)) return "unknown";
+  const cause = e.cause instanceof Error ? e.cause : null;
+  if (!cause) return e.message;
+  const pg = cause as Error & { code?: string };
+  return `db: ${pg.code ? `${pg.code} ` : ""}${cause.message} (${e.message.slice(0, 80)}…)`;
 }
 
 async function runAccount(a: Account, streaks: Streak[], state: State, now: number) {
@@ -330,7 +340,7 @@ async function replan(a: Account, streaks: Streak[], state: State, now: number) 
     let watchable = 0;
     let starving: string[] = []; // watchable campaigns that have no usable live channel right now
     if (a.autoWatch) {
-      items = await loadItems([a.id], new Date(now));
+      items = await loadItems([a.id], new Date(now), true);
       const ids = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
       const skipped = await loadSkipped([a.id], new Date(now));
       const p = plan(items, await loadLive(ids, new Date(now)), new Date(now), new Set(skipped.map((s) => s.campaignKey)));
@@ -419,7 +429,7 @@ async function checkProgress(a: Account, state: State, now: number) {
   if (!due.length) return;
   state.syncedAt = now;
   await syncAccount(a.id);
-  const items = await loadItems([a.id], new Date(now));
+  const items = await loadItems([a.id], new Date(now), true);
   for (const w of due) {
     const key = w.campaignKey!;
     const current = campaignMinutes(items, key);
