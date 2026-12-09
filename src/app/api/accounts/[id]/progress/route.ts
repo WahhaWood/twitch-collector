@@ -1,6 +1,6 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { campaigns, progress, twitchAccounts } from "@/db/schema";
+import { campaigns, progress, twitchAccounts, wantedRewards } from "@/db/schema";
 import { accountIdParam, ownedAccount } from "@/lib/accounts";
 import { apiError, getCurrentUser } from "@/lib/auth";
 import { effectiveStatus } from "@/lib/stats";
@@ -19,6 +19,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/accounts/[id]/p
       displayName: twitchAccounts.displayName,
       status: twitchAccounts.status,
       lastSyncedAt: twitchAccounts.lastSyncedAt,
+      farmSelected: twitchAccounts.farmSelected,
     })
     .from(twitchAccounts)
     .where(ownedAccount(user.id, id));
@@ -44,9 +45,11 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/accounts/[id]/p
       source: progress.source,
       accountConnected: progress.accountConnected,
       fetchedAt: progress.fetchedAt,
+      wanted: sql<boolean>`${wantedRewards.campaignId} is not null`,
     })
     .from(progress)
     .innerJoin(campaigns, eq(campaigns.id, progress.campaignId))
+    .leftJoin(wantedRewards, and(eq(wantedRewards.accountId, progress.accountId), eq(wantedRewards.campaignId, progress.campaignId)))
     .where(eq(progress.accountId, account.id))
     .orderBy(asc(campaigns.endsAt), asc(campaigns.id));
   const items = rows.map((r) => ({ ...r, status: effectiveStatus(r.status, r.endsAt, now) }));

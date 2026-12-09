@@ -411,6 +411,7 @@ function Timeline({ plan, now, onChange }: { plan: PlanResponse; now: number; on
   const soon = watch.filter((r) => leftOf(r) <= WINDOW_MIN && r.remainingMinutes !== null).sort((a, b) => leftOf(a) - leftOf(b));
   const later = watch.filter((r) => !soon.includes(r)).sort((a, b) => leftOf(a) - leftOf(b));
   const skipped = plan.accounts.flatMap((a) => a.skipped.map((s) => ({ ...s, accountId: a.id })));
+  const selective = plan.accounts.filter((a) => a.farmSelected);
   const ticks = [0, 2, 4, 6, 8];
 
   return (
@@ -421,6 +422,21 @@ function Timeline({ plan, now, onChange }: { plan: PlanResponse; now: number; on
         <span className="mx-0.5 inline-block h-3 w-0.5 bg-fg align-middle" /> когда кампания закончится ·{" "}
         <span className="hatch mx-0.5 inline-block h-2 w-5 align-middle" /> то, что не успеть
       </p>
+      {selective.length > 0 && (
+        <p className="mb-1 text-xs text-mut">
+          ★ Только отмеченные награды:{" "}
+          {selective.map((a, i) => (
+            <span key={a.id}>
+              {i > 0 && ", "}
+              <Link href={`/accounts/${a.id}`} className="text-acc-t hover:text-fg">
+                {a.displayName}
+              </Link>{" "}
+              ({a.wantedCount} отмечено)
+            </span>
+          ))}
+          . Остальные кампании этих аккаунтов в план не попадают.
+        </p>
+      )}
       <div className="hidden md:grid md:grid-cols-[280px_minmax(0,1fr)_190px] md:items-end md:gap-6">
         <span />
         <div className="relative h-[18px] text-[11px] text-mut">

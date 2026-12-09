@@ -2,15 +2,16 @@
 
 import { useState } from "react";
 import useSWR from "swr";
-import { ApiError, fetcher, POLL_MS, type ProgressItem, type ProgressResponse } from "@/lib/client";
+import { api, ApiError, fetcher, POLL_MS, type ProgressItem, type ProgressResponse } from "@/lib/client";
 import { dateTimeText, percent, timeAgo } from "@/lib/format";
 import { isReady, ProgressRow, useNow } from "./progress-row";
-import { AccountBadge, Button, Card, Empty, ErrorBox, Notice, Segmented, Skeleton, Thumb } from "./ui";
+import { AccountBadge, Button, Card, Empty, ErrorBox, Notice, Segmented, Skeleton, Switch, Thumb } from "./ui";
 import { useSync } from "./use-sync";
 
-type Filter = "active" | "claimed" | "all";
+type Filter = "active" | "wanted" | "claimed" | "all";
 const FILTERS: { value: Filter; label: string }[] = [
   { value: "active", label: "Что ещё можно получить" },
+  { value: "wanted", label: "Отмеченные ★" },
   { value: "claimed", label: "Уже получено" },
   { value: "all", label: "Всё" },
 ];
@@ -51,6 +52,7 @@ export function AccountView({ id }: { id: string }) {
   const sync = useSync(Number(id), () => mutate());
   const [filter, setFilter] = useState<Filter>("active");
   const now = useNow();
+  const [toggling, setToggling] = useState(false);
 
   if (error) {
     return <ErrorBox>{error instanceof ApiError && error.status === 404 ? "Аккаунт не найден" : "Не удалось загрузить прогресс"}</ErrorBox>;
@@ -60,9 +62,42 @@ export function AccountView({ id }: { id: string }) {
   const { account, items, live, rewards } = data;
   const canSync = account.status === "active" || account.status === "error";
   const count = (b: Bucket) => items.filter((i) => bucketOf(i) === b).length;
-  const sections = SECTIONS.filter((x) => x.filters.includes(filter))
-    .map((x) => ({ ...x, list: sortProgress(items.filter((i) => bucketOf(i) === x.bucket)) }))
+  const wantedOpen = items.filter((i) => i.wanted && ["progress", "waiting", "link"].includes(bucketOf(i))).length;
+  const shown = filter === "wanted" ? items.filter((i) => i.wanted) : items;
+  const sections = SECTIONS.filter((x) => x.filters.includes(filter === "wanted" ? "all" : filter))
+    .map((x) => ({ ...x, list: sortProgress(shown.filter((i) => bucketOf(i) === x.bucket)) }))
     .filter((x) => x.list.length);
+
+  async function setFarmSelected(farmSelected: boolean) {
+    setToggling(true);
+    try {
+      await api(`/api/accounts/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ farmSelected }) });
+    } finally {
+      setToggling(false);
+      await mutate();
+    }
+  }
+
+  // Optimistic: the star flips at once, the next fetch confirms it.
+  async function toggleWanted(item: ProgressItem) {
+    const wanted = !item.wanted;
+    await mutate(
+      async (cur) => {
+        await api(`/api/accounts/${id}/wanted`, {
+          method: wanted ? "POST" : "DELETE",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ campaignId: item.campaignId }),
+        });
+        return cur;
+      },
+      {
+        optimisticData: (cur) => (cur ? { ...cur, items: cur.items.map((i) => (i.campaignId === item.campaignId ? { ...i, wanted } : i)) } : cur!),
+        rollbackOnError: true,
+        populateCache: false,
+        revalidate: true,
+      },
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -81,6 +116,22 @@ export function AccountView({ id }: { id: string }) {
         <Notice tone="warn" title="Доступ к Twitch истёк, данные не обновляются">
           Переподключите аккаунт на странице «Аккаунты»: прогресс сохранится.
         </Notice>
+      )}
+
+      {canSync && (
+        <Card className="flex items-start gap-3">
+          <Switch checked={account.farmSelected} busy={toggling} onChange={setFarmSelected} label={`Фармить только отмеченные награды для ${account.displayName}`} />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">Фармить только отмеченные ★</div>
+            <p className="text-xs text-mut">
+              {account.farmSelected
+                ? wantedOpen
+                  ? `Воркер смотрит только кампании отмеченных наград (ещё не получено: ${wantedOpen}) и останавливается, когда они набраны. Остальное готовое всё равно забирается.`
+                  : "Включено, но отмеченных наград, которые ещё можно получить, нет — воркер дропсы не смотрит. Отметьте звёздочкой нужные дропсы и значки ниже."
+                : "Выключено: воркер фармит все кампании. Отметьте звёздочкой нужные дропсы и значки и включите, чтобы фармить только их."}
+            </p>
+          </div>
+        </Card>
       )}
 
       <p className="text-sm text-mut">
@@ -113,7 +164,13 @@ export function AccountView({ id }: { id: string }) {
                     </h3>
                     <div className="divide-y divide-line">
                       {list.map((item) => (
-                        <ProgressRow key={item.campaignId} item={item} now={now} channels={item.campaignExternalId ? live[item.campaignExternalId] : undefined} />
+                        <ProgressRow
+                          key={item.campaignId}
+                          item={item}
+                          now={now}
+                          channels={item.campaignExternalId ? live[item.campaignExternalId] : undefined}
+                          onWanted={["progress", "waiting", "link"].includes(bucketOf(item)) || item.wanted ? () => toggleWanted(item) : undefined}
+                        />
                       ))}
                     </div>
                   </Card>

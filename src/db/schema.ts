@@ -38,6 +38,8 @@ export const twitchAccounts = pgTable("twitch_accounts", {
   autoClaimBadges: boolean("auto_claim_badges").notNull().default(true),
   // Worker claims bonus chests (channel points) on every channel it has open.
   autoClaimPoints: boolean("auto_claim_points").notNull().default(true),
+  // Worker farms only the rewards marked in wanted_rewards instead of every campaign.
+  farmSelected: boolean("farm_selected").notNull().default(false),
   watching: jsonb("watching").$type<WatchTarget[]>(),
   watchingAt: timestamp("watching_at", { withTimezone: true }),
   workerStatus: jsonb("worker_status").$type<WorkerStatus>(),
@@ -191,4 +193,15 @@ export const skippedCampaigns = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.accountId, t.campaignKey] })],
+);
+
+// Rewards (drops or badges) the user marked to farm; used while twitch_accounts.farm_selected is on.
+export const wantedRewards = pgTable(
+  "wanted_rewards",
+  {
+    accountId: integer("account_id").notNull().references(() => twitchAccounts.id, { onDelete: "cascade" }),
+    campaignId: integer("campaign_id").notNull().references(() => campaigns.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.campaignId] })],
 );

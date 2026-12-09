@@ -44,7 +44,8 @@ export function isSubDrop(item: Pick<ProgressItem, "requiredMinutes" | "required
 
 const isOpen = (s: ProgressItem["status"]) => s === "in_progress" || s === "not_started" || s === "unknown";
 
-export function ProgressRow({ item, now, channels }: { item: ProgressItem; now: number; channels?: LiveChannel[] }) {
+// `onWanted` toggles the "farm this" mark; without it the row has no star (e.g. finished rewards).
+export function ProgressRow({ item, now, channels, onWanted }: { item: ProgressItem; now: number; channels?: LiveChannel[]; onWanted?: () => void }) {
   const left = item.status === "claimed" ? null : timeLeft(item.endsAt, now);
   const bySub = isSubDrop(item);
   const meta = [bySub ? SUB_HINT : null, left, `обновлено ${timeAgo(item.fetchedAt, now)}`, item.source === "manual" ? "вручную" : null];
@@ -54,7 +55,18 @@ export function ProgressRow({ item, now, channels }: { item: ProgressItem; now: 
       <div className="min-w-0 flex-1">
         <div className="flex items-start justify-between gap-2">
           <p className="truncate font-medium">{item.name}</p>
-          <div className="flex gap-1">
+          <div className="flex items-center gap-1">
+            {onWanted && (
+              <button
+                type="button"
+                aria-pressed={!!item.wanted}
+                title={item.wanted ? "Отмечено для фарма — нажмите, чтобы убрать" : "Отметить для фарма"}
+                onClick={onWanted}
+                className={`rounded px-1 text-lg leading-none transition-colors ${item.wanted ? "text-acc-t" : "text-mut hover:text-fg"}`}
+              >
+                {item.wanted ? "★" : "☆"}
+              </button>
+            )}
             {item.kind === "badge" && <KindBadge kind="badge" />}
             <ProgressBadge status={item.status} ready={isReady(item)} />
           </div>

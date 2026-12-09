@@ -17,6 +17,12 @@ describe("workerLine", () => {
     expect(workerLine({ ...base, watchingAt: null }, now).tone).toBe("warn");
   });
 
+  it("points to marking rewards when only selected ones are farmed and none is left", () => {
+    const status = { state: "idle" as const, reason: "no_campaigns" as const };
+    expect(workerLine({ ...base, workerStatus: status, farmSelected: true }, now).detail).toContain("только отмеченные");
+    expect(workerLine({ ...base, workerStatus: status }, now).detail).not.toContain("отмеченные");
+  });
+
   it("lists what is being watched", () => {
     const l = workerLine({ ...base, watching: [{ kind: "drop", login: "a", displayName: "A" }, { kind: "streak", login: "b", displayName: "B" }] }, now);
     expect(l).toMatchObject({ tone: "ok", title: "Смотрит: A (дропсы), B (серия просмотра)" });

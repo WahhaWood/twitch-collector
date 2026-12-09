@@ -195,6 +195,12 @@ export function skipRetryAt(s: { reason: "user" | "no_progress"; createdAt: Date
   return s.reason === "no_progress" ? new Date(s.createdAt.getTime() + NO_PROGRESS_COOLDOWN_MS) : null;
 }
 
+// "Farm only selected": keeps the rewards the user marked, so the plan and the worker see nothing else.
+// `wanted` null = the mode is off and every reward counts.
+export function onlyWanted<T extends Pick<StatItem, "campaignId">>(items: T[], wanted: ReadonlySet<number> | null): T[] {
+  return wanted ? items.filter((i) => wanted.has(i.campaignId)) : items;
+}
+
 // What to do now, per account: claim finished drops, watch the most urgent feasible campaign, then link game accounts
 // (a campaign without a linked account awards nothing, so it is not worth watching until linked).
 // `live` should hold recently seen channels only; stale ones may be offline. `skipped` holds campaign keys the user hid.

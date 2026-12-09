@@ -5,6 +5,7 @@ import {
   dayKey,
   effectiveStatus,
   NO_PROGRESS_COOLDOWN_MS,
+  onlyWanted,
   plan,
   risk,
   skipActive,
@@ -135,6 +136,30 @@ describe("campaign summary and risk", () => {
     const [c] = summarizeCampaigns([item({ status: "unknown", minutesWatched: null })], now);
     expect(c.remainingMinutes).toBeNull();
     expect(c.risk).toBeNull();
+  });
+});
+
+describe("onlyWanted", () => {
+  const items = [
+    item({ campaignExternalId: "a", campaignId: 1, requiredMinutes: 30 }),
+    item({ campaignExternalId: "a", campaignId: 2, requiredMinutes: 120 }),
+    item({ campaignExternalId: "b", campaignId: 3, kind: "badge" }),
+  ];
+
+  it("keeps everything while the mode is off", () => {
+    expect(onlyWanted(items, null)).toHaveLength(3);
+  });
+
+  it("plans only campaigns with a marked reward and stops at the marked reward", () => {
+    const p = plan(onlyWanted(items, new Set([1])), [], now);
+    expect(p.map((x) => x.key)).toEqual(["a"]);
+    expect(p[0].remainingMinutes).toBe(30);
+  });
+
+  it("plans nothing when nothing is marked or the marked reward is done", () => {
+    expect(plan(onlyWanted(items, new Set()), [], now)).toEqual([]);
+    const done = [...items.slice(1), item({ campaignExternalId: "a", campaignId: 1, requiredMinutes: 30, status: "claimed", minutesWatched: 30 })];
+    expect(plan(onlyWanted(done, new Set([1])), [], now)).toEqual([]);
   });
 });
 

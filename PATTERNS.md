@@ -17,3 +17,5 @@
 - Скриншоты в Playwright: куку `session` подписать `SESSION_SECRET` (формат `userId.expMs.hmac`, `src/lib/session.ts`) — без входа по токену. Chromium скачивать вручную в scratchpad (автораспаковка Playwright на этой машине пустая).
 - Кампания без своих каналов в `viewerDropCampaigns`: живые каналы берём из `allow` (isEnabled=false → стримы игры) — `allowedLive` в src/lib/drops.ts.
 - Баллы канала через raw GQL с TV-токеном: `user.channel.self.communityPoints { balance availableClaim { id } }`, забор `claimCommunityPoints(input:{channelID,claimID})` → `currentPoints` (`src/lib/watch.ts` claimPoints). Баллы начисляются за наш `minute-watched`.
+- `next start` (production) подхватывает `.env.production.local` = боевая база и SESSION_SECRET. Локальные проверки API — через `next dev` (только `.env.local`).
+- Фарм только отмеченных: фильтр `onlyWanted()` применять только ко входу `plan()`; `campaignMinutes` для сторожа — по всем наградам кампании, иначе базовая линия и текущее значение несравнимы (`src/lib/worker.ts` replan).

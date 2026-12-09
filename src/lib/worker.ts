@@ -12,8 +12,8 @@
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "@/db";
 import { skippedCampaigns, streakChannels, twitchAccounts, type WatchTarget, type WorkerStatus } from "@/db/schema";
-import { loadItems, loadLive, loadSkipped } from "./stats-data";
-import { campaignKey, plan, type StatItem } from "./stats";
+import { loadItems, loadLive, loadSkipped, loadWanted } from "./stats-data";
+import { campaignKey, onlyWanted, plan, type StatItem } from "./stats";
 import { notify } from "./notify";
 import { syncAccount, withFreshToken } from "./sync";
 import { TwitchError } from "./twitch";
@@ -195,7 +195,7 @@ function rest(state: State, login: string, now: number) {
 const ALERT_AFTER_FAILURES = 5;
 const log = (a: Account, msg: string) => console.log(`${new Date().toISOString()} [${a.login}] ${msg}`);
 
-let cache: { at: number; accounts: Account[]; streaks: Streak[] } | undefined;
+let cache: { at: number; accounts: Account[]; streaks: Streak[]; wanted: Map<number, Set<number>> } | undefined;
 
 async function loadAccounts(now: number) {
   if (cache && now - cache.at < ACCOUNTS_REFRESH_MS) return cache;
@@ -206,19 +206,23 @@ async function loadAccounts(now: number) {
   const streaks = accounts.length
     ? await db().select().from(streakChannels).where(inArray(streakChannels.accountId, accounts.map((a) => a.id)))
     : [];
-  cache = { at: now, accounts, streaks };
+  const wanted = await loadWanted(accounts.filter((a) => a.farmSelected).map((a) => a.id));
+  cache = { at: now, accounts, streaks, wanted };
   return cache;
 }
 
 export async function tick(now = Date.now()) {
-  const { accounts, streaks } = await loadAccounts(now);
+  const { accounts, streaks, wanted } = await loadAccounts(now);
 
-  await Promise.allSettled(accounts.map((a) => tickAccount(a, streaks.filter((s) => s.accountId === a.id), now)));
+  await Promise.allSettled(
+    accounts.map((a) => tickAccount(a, streaks.filter((s) => s.accountId === a.id), a.farmSelected ? (wanted.get(a.id) ?? new Set()) : null, now)),
+  );
   // Accounts that left the list (disconnected, expired) stop being watched.
   for (const id of states.keys()) if (!accounts.some((a) => a.id === id)) states.delete(id);
 }
 
-async function tickAccount(a: Account, mine: Streak[], now: number) {
+// `wanted`: rewards marked to farm while "only selected" is on; null = farm everything.
+async function tickAccount(a: Account, mine: Streak[], wanted: ReadonlySet<number> | null, now: number) {
   const state = states.get(a.id) ?? newState();
   states.set(a.id, state);
   if (!a.autoWatch && !mine.length) {
@@ -232,7 +236,7 @@ async function tickAccount(a: Account, mine: Streak[], now: number) {
     return;
   }
   try {
-    await runAccount(a, mine, state, now);
+    await runAccount(a, mine, wanted, state, now);
     state.failures = 0;
     state.alerted = false;
   } catch (e) {
@@ -263,7 +267,7 @@ function errorCode(e: unknown): string {
   return `db: ${pg.code ? `${pg.code} ` : ""}${cause.message} (${e.message.slice(0, 80)}…)`;
 }
 
-async function runAccount(a: Account, streaks: Streak[], state: State, now: number) {
+async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<number> | null, state: State, now: number) {
   const due = syncDueAt(state.syncedAt, state.watches.map((w) => w.etaAt));
   if (a.autoWatch && now >= due) {
     state.syncedAt = now;
@@ -271,11 +275,11 @@ async function runAccount(a: Account, streaks: Streak[], state: State, now: numb
     if (r.status !== "skipped") log(a, `sync ${r.status}${r.code ? ` ${r.code}` : ""}${r.claimed ? `, claimed ${r.claimed}` : ""}`);
     state.plannedAt = 0; // fresh progress and live channels
   }
-  const config = `${a.autoWatch}|${streaks.map((s) => `${s.id}${s.points ? "p" : ""}`).join(",")}`;
+  const config = `${a.autoWatch}|${wanted ? [...wanted].sort().join(",") : "all"}|${streaks.map((s) => `${s.id}${s.points ? "p" : ""}`).join(",")}`;
   const waiting = streaks.some((s) => !s.live);
   if (config !== state.config || now - state.plannedAt > planInterval(waiting)) {
     state.config = config;
-    await replan(a, streaks, state, now);
+    await replan(a, streaks, wanted, state, now);
   }
 
   for (const w of [...state.watches]) {
@@ -318,7 +322,7 @@ async function runAccount(a: Account, streaks: Streak[], state: State, now: numb
 }
 
 // Refreshes live state of streak channels, picks targets and opens playlists for the new ones.
-async function replan(a: Account, streaks: Streak[], state: State, now: number) {
+async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number> | null, state: State, now: number) {
   state.plannedAt = now;
   await withFreshToken(a, async (token) => {
     for (const s of streaks) {
@@ -343,7 +347,8 @@ async function replan(a: Account, streaks: Streak[], state: State, now: number) 
       items = await loadItems([a.id], new Date(now), true);
       const ids = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
       const skipped = await loadSkipped([a.id], new Date(now));
-      const p = plan(items, await loadLive(ids, new Date(now)), new Date(now), new Set(skipped.map((s) => s.campaignKey)));
+      // The stall baseline below needs every drop of the campaign; only the plan sees just the marked ones.
+      const p = plan(onlyWanted(items, marked), await loadLive(ids, new Date(now)), new Date(now), new Set(skipped.map((s) => s.campaignKey)));
       watchable = p.filter((i) => i.action === "watch" && i.risk !== "impossible").length;
       drops = dropCandidates(p, activeOffline(state.offline, now), state.tried);
       const served = new Set(drops.map((d) => d.campaignKey));

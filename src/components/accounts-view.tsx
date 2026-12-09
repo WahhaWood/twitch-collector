@@ -74,7 +74,7 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
   const canSync = account.status === "active" || account.status === "error";
   const line = workerLine(account, now, hasStreaks);
 
-  async function setFlag(flag: Partial<Pick<Account, "autoWatch" | "autoClaimDrops" | "autoClaimBadges" | "autoClaimPoints">>) {
+  async function setFlag(flag: Partial<Pick<Account, "autoWatch" | "autoClaimDrops" | "autoClaimBadges" | "autoClaimPoints" | "farmSelected">>) {
     setToggling(true);
     try {
       await api(`/api/accounts/${account.id}`, {
@@ -140,6 +140,19 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
               <p className="text-xs text-mut">
                 Воркер сам открывает стримы самых срочных кампаний, набирает минуты и забирает готовые награды. Это неофициальный способ — Twitch может
                 ограничить аккаунт. Каналы со страницы «Серии просмотра» смотрятся независимо от этого переключателя.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-start gap-3">
+            <Switch checked={account.farmSelected} busy={toggling} onChange={(farmSelected) => setFlag({ farmSelected })} label={`Только отмеченные награды для ${account.displayName}`} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium">Только отмеченные награды</div>
+              <p className="text-xs text-mut">
+                Воркер фармит только дропсы и значки, отмеченные звёздочкой на{" "}
+                <Link href={`/accounts/${account.id}`} className="text-acc-t hover:text-fg">
+                  странице наград
+                </Link>
+                , и не тратит время на остальные кампании.
               </p>
             </div>
           </div>

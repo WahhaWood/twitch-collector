@@ -13,7 +13,7 @@ const DROPS_OFF = "Дропсы не смотрит: автопросмотр д
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
-export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watchingAt" | "workerStatus">, now: number, hasStreaks = false): WorkerLine {
+export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watchingAt" | "workerStatus"> & Partial<Pick<Account, "farmSelected">>, now: number, hasStreaks = false): WorkerLine {
   const up = workerUp(a, now);
   if (!a.autoWatch && !hasStreaks) return { tone: "off", title: "Автопросмотр выключен", detail: "Награды копятся только если вы сами смотрите стримы." };
   if (!up) {
@@ -39,7 +39,13 @@ export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watching
   }
   switch (s?.reason) {
     case "no_campaigns":
-      return { tone: "idle", title: "Воркер работает, смотреть пока нечего", detail: `Нет кампаний, которые имеет смысл смотреть (всё получено, пропущено или не успеть).` };
+      return {
+        tone: "idle",
+        title: "Воркер работает, смотреть пока нечего",
+        detail: a.farmSelected
+          ? "Включено «только отмеченные»: среди отмеченных наград нечего набирать (не отмечено, уже получено, пропущено или не успеть). Отметьте награды на странице аккаунта."
+          : "Нет кампаний, которые имеет смысл смотреть (всё получено, пропущено или не успеть).",
+      };
     case "no_live":
       return { tone: "idle", title: "Ждём живые стримы", detail: `Подходящие кампании есть, но канал для них не нашёлся или стример не в эфире. Воркер проверяет каждые несколько минут.${s.detail ? ` Ждут канал: ${s.detail}.` : ""}` };
     case "waiting_streamers":

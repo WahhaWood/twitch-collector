@@ -1,11 +1,12 @@
 // Loads one user's rows and turns them into stats / plan via the pure functions in stats.ts.
 import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { campaigns, liveChannels, progress, progressHistory, rewards, skippedCampaigns, syncRuns, twitchAccounts } from "@/db/schema";
+import { campaigns, liveChannels, progress, progressHistory, rewards, skippedCampaigns, syncRuns, twitchAccounts, wantedRewards } from "@/db/schema";
 import {
   byGame,
   dailySeries,
   effectiveStatus,
+  onlyWanted,
   plan,
   skipActive,
   skipRetryAt,
@@ -29,6 +30,7 @@ export async function loadAccounts(userId: number) {
       displayName: twitchAccounts.displayName,
       status: twitchAccounts.status,
       lastSyncedAt: twitchAccounts.lastSyncedAt,
+      farmSelected: twitchAccounts.farmSelected,
     })
     .from(twitchAccounts)
     .where(eq(twitchAccounts.userId, userId))
@@ -189,6 +191,15 @@ export async function loadSkipped(accountIds: number[], now = new Date()) {
   return rows.filter((r) => skipActive(r, now));
 }
 
+// Marked rewards per account (campaign row ids).
+export async function loadWanted(accountIds: number[]): Promise<Map<number, Set<number>>> {
+  const out = new Map<number, Set<number>>();
+  if (!accountIds.length) return out;
+  const rows = await db().select({ accountId: wantedRewards.accountId, campaignId: wantedRewards.campaignId }).from(wantedRewards).where(inArray(wantedRewards.accountId, accountIds));
+  for (const r of rows) out.set(r.accountId, (out.get(r.accountId) ?? new Set()).add(r.campaignId));
+  return out;
+}
+
 // Claims and watch items are the plan; every link reminder follows (the overview groups them by game).
 function limitPlan(items: ReturnType<typeof plan>) {
   return [...items.filter((i) => i.action !== "link").slice(0, PLAN_PER_ACCOUNT), ...items.filter((i) => i.action === "link")];
@@ -204,15 +215,21 @@ export async function buildPlan(userId: number, now = new Date()) {
   const campaignIds = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
   const live = await loadLive(campaignIds, now);
   const skipped = await loadSkipped(accounts.map((a) => a.id), now);
+  const wanted = await loadWanted(accounts.filter((a) => a.farmSelected).map((a) => a.id));
   return {
     accounts: accounts.map((a) => {
       const own = skipped.filter((s) => s.accountId === a.id);
       return {
         id: a.id,
         displayName: a.displayName,
+        farmSelected: a.farmSelected,
+        wantedCount: wanted.get(a.id)?.size ?? 0,
         items: limitPlan(
           plan(
-            items.filter((i) => i.accountId === a.id),
+            onlyWanted(
+              items.filter((i) => i.accountId === a.id),
+              a.farmSelected ? (wanted.get(a.id) ?? new Set()) : null,
+            ),
             live,
             now,
             new Set(own.map((s) => s.campaignKey)),

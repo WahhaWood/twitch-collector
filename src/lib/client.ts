@@ -10,6 +10,8 @@ export type Account = {
   autoClaimDrops: boolean;
   autoClaimBadges: boolean;
   autoClaimPoints: boolean;
+  // Worker farms only the rewards marked on the account page.
+  farmSelected: boolean;
   watching: WatchTarget[] | null;
   watchingAt: string | null;
   workerStatus: WorkerStatus | null;
@@ -71,6 +73,8 @@ export type ProgressItem = {
   campaignExternalId?: string | null;
   accountLinkUrl?: string | null;
   accountConnected?: boolean | null;
+  // Marked to farm (matters while the account farms only selected rewards).
+  wanted?: boolean;
 };
 
 export type LiveChannel = { login: string; displayName: string; viewers: number | null; title: string | null; avatarUrl: string | null };
@@ -105,7 +109,7 @@ export type CampaignSummary = {
   risk: Risk | null;
 };
 export type PlanItem = CampaignSummary & { action: "claim" | "link" | "watch"; channels: LiveChannel[] };
-export type PlanResponse = { accounts: { id: number; displayName: string; items: PlanItem[]; skipped: { key: string; campaignName: string; reason: "user" | "no_progress"; retryAt: string | null }[] }[] };
+export type PlanResponse = { accounts: { id: number; displayName: string; farmSelected: boolean; wantedCount: number; items: PlanItem[]; skipped: { key: string; campaignName: string; reason: "user" | "no_progress"; retryAt: string | null }[] }[] };
 
 export type StatsResponse = {
   days: number;
