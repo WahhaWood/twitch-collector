@@ -4,11 +4,13 @@ import type { StatItem } from "./stats";
 import {
   activeOffline,
   backoffMs,
+  badgeLogin,
   campaignMinutes,
   chooseTargets,
   dropCandidates,
   MAX_CHANNEL_TRIES,
   minuteDue,
+  missingBadgeChannels,
   offlineTtl,
   planInterval,
   pointsCandidates,
@@ -97,6 +99,40 @@ describe("dropCandidates", () => {
     const items = [item({ key: "a", channels: [ch("x"), ch("y")] }), item({ key: "b", channels: [ch("x")] })];
     const out = dropCandidates(items, new Set(), new Map([["a", new Set(["x"])]]));
     expect(out.map((c) => `${c.campaignKey}:${c.login}`)).toEqual(["a:y", "b:x"]);
+  });
+});
+
+describe("missingBadgeChannels", () => {
+  const badge = (over: Partial<{ key: string; kind: "drop" | "badge"; action: "watch" | "claim" | "link"; risk: "ok" | "tight" | "impossible"; campaignName: string; channels: unknown[] }> = {}) => ({
+    key: "badge-1",
+    kind: "badge" as const,
+    action: "watch" as const,
+    risk: "ok" as const,
+    campaignName: "Conebear",
+    channels: [],
+    ...over,
+  });
+
+  it("turns a streamer badge name into its channel login", () => {
+    expect(badgeLogin("Conebear")).toBe("conebear");
+    expect(badgeLogin(" Oct_26 ")).toBe("oct_26");
+    expect(badgeLogin("Worlds 2026 Chat Badge")).toBeNull();
+    expect(badgeLogin("")).toBeNull();
+  });
+
+  it("looks up only watchable badges without a live channel", () => {
+    const items = [
+      badge(),
+      badge({ key: "with-channel", channels: [{ login: "a" }] }),
+      badge({ key: "drop", kind: "drop" }),
+      badge({ key: "claim", action: "claim" }),
+      badge({ key: "late", risk: "impossible" }),
+      badge({ key: "offline", campaignName: "Other" }),
+      badge({ key: "tried", campaignName: "Tried" }),
+      badge({ key: "spaces", campaignName: "Horror Month" }),
+    ];
+    const out = missingBadgeChannels(items as unknown as Parameters<typeof missingBadgeChannels>[0], new Set(["other"]), new Map([["tried", new Set(["tried"])]]));
+    expect(out).toEqual([{ campaignKey: "badge-1", campaignName: "Conebear", login: "conebear" }]);
   });
 });
 

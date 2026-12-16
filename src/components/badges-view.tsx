@@ -7,7 +7,8 @@ import { api, ApiError, type BadgeItem, type BadgesResponse, fetcher, POLL_MS } 
 import { errorText, timeAgo } from "@/lib/format";
 import { sortProgress } from "./account-view";
 import { ProgressRow, useNow } from "./progress-row";
-import { AccountBadge, Card, Empty, ErrorBox, Notice, Skeleton, Switch } from "./ui";
+import { AccountBadge, Button, Card, Empty, ErrorBox, Notice, Skeleton, Switch } from "./ui";
+import { useSync } from "./use-sync";
 
 export function BadgesView() {
   const { data, error, mutate } = useSWR<BadgesResponse>("/api/badges", fetcher, { refreshInterval: POLL_MS });
@@ -67,21 +68,24 @@ function AccountBadges({ account, live, now, onChange, onReload }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const canFarm = account.status === "active" || account.status === "error";
+  const sync = useSync(account.id, onReload);
   const items = sortProgress(account.items);
   const open = items.filter((i) => i.status !== "claimed");
 
-  async function toggleFarm(farmBadges: boolean) {
+  async function updateFlag(patch: { farmBadges?: boolean; farmSelected?: boolean }) {
     setBusy(true);
     setErr(null);
-    onChange({ farmBadges }); // optimistic: the switch reacts at once
+    onChange(patch); // optimistic: the switch reacts at once
     try {
       await api(`/api/accounts/${account.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ farmBadges }),
+        body: JSON.stringify(patch),
       });
     } catch (e) {
-      onChange({ farmBadges: !farmBadges });
+      onChange(
+        patch.farmBadges !== undefined ? { farmBadges: !patch.farmBadges } : { farmSelected: !patch.farmSelected },
+      );
       setErr(errorText(e instanceof ApiError ? e.code : "", "Не удалось переключить фарм"));
     } finally {
       setBusy(false);
@@ -116,7 +120,15 @@ function AccountBadges({ account, live, now, onChange, onReload }: {
         <span className="text-sm text-mut">@{account.login}</span>
         <AccountBadge status={account.status} />
         <span className="ml-auto text-xs text-mut">данные обновлены {timeAgo(account.lastSyncedAt, now)}</span>
+        <Button
+          onClick={sync.run}
+          disabled={!canFarm || sync.busy}
+          title="Заново спросить у Twitch прогресс и забрать готовые значки"
+        >
+          {sync.busy ? "Обновляем…" : "Обновить"}
+        </Button>
       </div>
+      {sync.error && <ErrorBox>{sync.error}</ErrorBox>}
 
       {account.status === "expired" && (
         <Notice tone="warn" title="Доступ к аккаунту истёк">
@@ -124,33 +136,40 @@ function AccountBadges({ account, live, now, onChange, onReload }: {
         </Notice>
       )}
 
-      <div className="flex items-start gap-3 rounded-lg bg-sf2 p-3">
-        <Switch
-          checked={account.farmBadges}
-          busy={busy || !canFarm}
-          onChange={toggleFarm}
-          label={`Фарм значков для ${account.displayName}`}
-        />
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">Фарм значков</div>
-          <p className="text-xs text-mut">
-            {!canFarm
-              ? "Недоступно, пока аккаунт не переподключён."
-              : account.farmBadges
-                ? account.farmSelected
-                  ? "Включён вместе с «только отмеченные»: воркер фармит отмеченные ★ значки и сам выбирает для них стрим."
-                  : "Включён: воркер сам смотрит подходящие стримы для доступных значков и забирает готовые."
-                : "Выключен: значки не фармятся, даже если включён автопросмотр дропсов."}
-          </p>
-          {account.farmSelected && (
-            <p className="mt-1 text-xs text-mut">
-              Режим «только отмеченные» включается на{" "}
-              <Link href={`/accounts/${account.id}`} className="text-acc-t hover:text-fg">
-                странице аккаунта
-              </Link>
-              .
+      <div className="flex flex-col gap-3 rounded-lg bg-sf2 p-3">
+        <div className="flex items-start gap-3">
+          <Switch
+            checked={account.farmBadges}
+            busy={busy || !canFarm}
+            onChange={(farmBadges) => updateFlag({ farmBadges })}
+            label={`Фарм значков для ${account.displayName}`}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">Фарм значков</div>
+            <p className="text-xs text-mut">
+              {!canFarm
+                ? "Недоступно, пока аккаунт не переподключён."
+                : account.farmBadges
+                  ? account.farmSelected
+                    ? "Включён вместе с «только отмеченные»: воркер фармит отмеченные ★ значки и сам выбирает для них стрим."
+                    : "Включён: воркер сам смотрит подходящие стримы для доступных значков и забирает готовые."
+                  : "Выключен: значки не фармятся, даже если включён автопросмотр дропсов."}
             </p>
-          )}
+          </div>
+        </div>
+        <div className="flex items-start gap-3 border-t border-line pt-3">
+          <Switch
+            checked={account.farmSelected}
+            busy={busy || !canFarm}
+            onChange={(farmSelected) => updateFlag({ farmSelected })}
+            label={`Только отмеченные награды для ${account.displayName}`}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">Только отмеченные ★</div>
+            <p className="text-xs text-mut">
+              Воркер берёт только отмеченные значки (и дропсы на странице аккаунта), остальные не смотрит. Кликните ☆ у нужного значка ниже.
+            </p>
+          </div>
         </div>
       </div>
 

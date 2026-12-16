@@ -13,11 +13,11 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "@/db";
 import { skippedCampaigns, streakChannels, twitchAccounts, type WatchTarget, type WorkerStatus } from "@/db/schema";
 import { loadItems, loadLive, loadSkipped, loadWanted } from "./stats-data";
-import { campaignKey, byKinds, onlyWanted, plan, type StatItem } from "./stats";
+import { campaignKey, byKinds, onlyWanted, plan, type PlanItem, type StatItem } from "./stats";
 import { notify } from "./notify";
 import { syncAccount, withFreshToken } from "./sync";
 import { TwitchError } from "./twitch";
-import { type Channel, claimPoints, fetchChannel, fetchPlaylistUrl, headNewSegments, sendMinuteWatched } from "./watch";
+import { type Channel, claimPoints, fetchChannel, fetchPlaylistUrl, headNewSegments, LOGIN_RE, sendMinuteWatched } from "./watch";
 
 export const TICK_MS = 20_000;
 const ACCOUNTS_REFRESH_MS = 60_000; // account list is re-read this often: the DB egress cap is the real limit
@@ -119,6 +119,30 @@ export function dropCandidates(
       })),
     )
     .filter((c) => !offline.has(c.login) && !tried.get(c.campaignKey)?.has(c.login));
+}
+
+// A streamer badge campaign is named after its channel login ("Conebear" → "conebear").
+export function badgeLogin(name: string | null | undefined): string | null {
+  const login = name?.trim().toLowerCase();
+  return login && LOGIN_RE.test(login) ? login : null;
+}
+
+// Badge campaigns still waiting for a channel: try the streamer login from the campaign name when discovery missed it.
+export function missingBadgeChannels(
+  items: Pick<PlanItem, "key" | "kind" | "action" | "risk" | "campaignName" | "channels">[],
+  offline: ReadonlySet<string>,
+  tried: ReadonlyMap<string, ReadonlySet<string>>,
+  limit = 4,
+) {
+  const out: { campaignKey: string; campaignName: string; login: string }[] = [];
+  for (const i of items) {
+    if (i.kind !== "badge" || i.action !== "watch" || i.risk === "impossible" || i.channels.length) continue;
+    const login = badgeLogin(i.campaignName);
+    if (!login || offline.has(login) || tried.get(i.key)?.has(login)) continue;
+    out.push({ campaignKey: i.key, campaignName: i.campaignName, login });
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 // Watched minutes across the campaign's watch-based drops (they progress together); null when any is unknown.
@@ -297,6 +321,7 @@ async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<num
       continue;
     }
     w.misses = 0;
+    state.strikes.delete(w.login);
     const s = streaks.find((x) => x.login === w.login);
     if (s && s.watchedSeconds < STREAK_GOAL_SECONDS) {
       const seconds = Math.round(s.watchedSeconds + elapsed);
@@ -327,8 +352,21 @@ async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<num
 async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number> | null, state: State, now: number) {
   state.plannedAt = now;
   await withFreshToken(a, async (token) => {
-    for (const s of streaks) {
-      const ch = await fetchChannel(token, s.login);
+    // One unreachable streamer must not stop the account: mark it offline or skip this round instead.
+    const checked = await Promise.all(
+      streaks.map(async (s) => {
+        try {
+          return { s, ch: await fetchChannel(token, s.login) };
+        } catch (e) {
+          if (e instanceof TwitchError && e.code === "unauthorized") throw e;
+          log(a, `check ${s.login} failed: ${e instanceof TwitchError ? e.code : "unknown"}`);
+          return null;
+        }
+      }),
+    );
+    for (const entry of checked) {
+      if (!entry) continue;
+      const { s, ch } = entry;
       const changed = (ch?.broadcastId ?? s.broadcastId) !== s.broadcastId;
       const update = {
         live: !!ch?.broadcastId,
@@ -345,6 +383,7 @@ async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number>
     let items: StatItem[] = [];
     let watchable = 0;
     let starving: string[] = []; // watchable campaigns that have no usable live channel right now
+    const offline = activeOffline(state.offline, now);
     const farming = a.autoWatch || a.farmBadges;
     if (farming) {
       items = await loadItems([a.id], new Date(now), true);
@@ -353,13 +392,46 @@ async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number>
       // The stall baseline below needs every drop of the campaign; only the plan sees just the marked ones.
       const p = plan(onlyWanted(byKinds(items, a.autoWatch, a.farmBadges), marked), await loadLive(ids, new Date(now)), new Date(now), new Set(skipped.map((s) => s.campaignKey)));
       watchable = p.filter((i) => i.action === "watch" && i.risk !== "impossible").length;
-      drops = dropCandidates(p, activeOffline(state.offline, now), state.tried);
+      drops = dropCandidates(p, offline, state.tried);
+      // Streamer badges without a discovered live channel: the campaign name is the channel login.
+      const missing = missingBadgeChannels(p, offline, state.tried);
+      if (missing.length) {
+        const resolved = await Promise.all(
+          missing.map(async (m) => {
+            try {
+              const ch = await fetchChannel(token, m.login);
+              return ch?.broadcastId ? { m, ch } : null;
+            } catch (e) {
+              if (e instanceof TwitchError && e.code === "unauthorized") throw e;
+              log(a, `lookup ${m.login} failed: ${e instanceof TwitchError ? e.code : "unknown"}`);
+              return null;
+            }
+          }),
+        );
+        for (const r of resolved) {
+          if (!r?.ch.broadcastId) continue;
+          const item = p.find((i) => i.key === r.m.campaignKey);
+          if (!item) continue;
+          // A wrong channel is harmless: the no-progress watchdog rotates and skips it.
+          drops.push({
+            kind: "drop",
+            login: r.ch.login,
+            displayName: r.ch.displayName,
+            avatarUrl: r.ch.avatarUrl,
+            itemKind: "badge",
+            campaignName: item.campaignName,
+            campaignKey: item.key,
+            reward: item.next?.name,
+            etaMin: item.next?.remainingMinutes ?? null,
+          });
+        }
+      }
       const served = new Set(drops.map((d) => d.campaignKey));
       starving = p.filter((i) => i.action === "watch" && i.risk !== "impossible" && !served.has(i.key)).map((i) => i.campaignName ?? i.key);
     }
     state.lastDrops = drops;
 
-    const wanted = chooseTargets(streakCandidates(streaks), drops, pointsCandidates(streaks, activeOffline(state.offline, now)));
+    const wanted = chooseTargets(streakCandidates(streaks), drops, pointsCandidates(streaks, offline));
     const kept = state.watches.filter((w) => wanted.some((c) => c.login === w.login && c.kind === w.kind && c.campaignKey === w.campaignKey));
     for (const w of kept) {
       const c = wanted.find((x) => x.login === w.login && x.kind === w.kind && x.campaignKey === w.campaignKey)!;
@@ -367,11 +439,21 @@ async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number>
       w.etaAt = c.etaMin != null ? now + c.etaMin * 60_000 : null;
     }
     const next: Watch[] = [...kept];
-    for (const c of wanted) {
+    const attempts = await Promise.all(
+      wanted.map(async (c) => {
+        try {
+          const ch = await fetchChannel(token, c.login);
+          const url = ch?.broadcastId ? await fetchPlaylistUrl(token, c.login) : null;
+          return { c, ch, url };
+        } catch (e) {
+          if (e instanceof TwitchError && e.code === "unauthorized") throw e;
+          return { c, ch: null, url: null };
+        }
+      }),
+    );
+    for (const { c, ch, url } of attempts) {
       if (next.length >= MAX_WATCH) break;
       if (next.some((w) => w.login === c.login)) continue;
-      const ch = await fetchChannel(token, c.login);
-      const url = ch?.broadcastId ? await fetchPlaylistUrl(token, c.login) : null;
       if (!ch?.broadcastId || !url) {
         if (c.kind !== "streak") rest(state, c.login, now);
         continue;

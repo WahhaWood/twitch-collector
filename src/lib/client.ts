@@ -71,6 +71,7 @@ export type ProgressItem = {
   campaignName: string | null;
   gameName: string | null;
   imageUrl: string | null;
+  startsAt?: string | null;
   endsAt: string | null;
   requiredMinutes: number | null;
   requiredSubs: number | null;

@@ -36,6 +36,7 @@ export async function POST(req: Request) {
     if (Date.now() - started > BUDGET_MS) break;
     results.push({ accountId: id, ...(await syncAccount(id)) });
   }
-  await pruneOldRows();
+  // A cleanup failure must not turn a successful sync into a 500.
+  await pruneOldRows().catch((e) => console.error("prune failed:", e instanceof Error ? e.message.slice(0, 160) : "unknown"));
   return Response.json({ results });
 }

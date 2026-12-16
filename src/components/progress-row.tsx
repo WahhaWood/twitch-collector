@@ -44,11 +44,13 @@ export function isSubDrop(item: Pick<ProgressItem, "requiredMinutes" | "required
 
 const isOpen = (s: ProgressItem["status"]) => s === "in_progress" || s === "not_started" || s === "unknown";
 
-// `onWanted` toggles the "farm this" mark; without it the row has no star (e.g. finished rewards).
+// "Farm this" mark; without it the row has no star (e.g. finished rewards).
 export function ProgressRow({ item, now, channels, onWanted }: { item: ProgressItem; now: number; channels?: LiveChannel[]; onWanted?: () => void }) {
   const left = item.status === "claimed" ? null : timeLeft(item.endsAt, now);
   const bySub = isSubDrop(item);
-  const meta = [bySub ? SUB_HINT : null, left, `обновлено ${timeAgo(item.fetchedAt, now)}`, item.source === "manual" ? "вручную" : null];
+  const startedAt = item.startsAt ? new Date(item.startsAt).getTime() : null;
+  const fresh = now > 0 && item.kind === "badge" && startedAt !== null && startedAt <= now && now - startedAt < 7 * 86_400_000;
+  const meta = [fresh ? "новый" : null, bySub ? SUB_HINT : null, left, `обновлено ${timeAgo(item.fetchedAt, now)}`, item.source === "manual" ? "вручную" : null];
   return (
     <div className="flex gap-3 py-3">
       <Thumb src={item.imageUrl} alt={item.name} />
