@@ -1,7 +1,15 @@
 import { boolean, index, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 // What the watch worker is on right now, for the UI.
-export type WatchTarget = { kind: "drop" | "streak" | "points"; login: string; displayName: string; campaignName?: string | null; reward?: string | null; avatarUrl?: string | null };
+export type WatchTarget = {
+  kind: "drop" | "streak" | "points";
+  login: string;
+  displayName: string;
+  itemKind?: "drop" | "badge" | null;
+  campaignName?: string | null;
+  reward?: string | null;
+  avatarUrl?: string | null;
+};
 
 // Why the worker is (not) watching, in words for the UI. `retryAt` is set while an account backs off after errors.
 export type WorkerStatus = {
@@ -31,8 +39,10 @@ export const twitchAccounts = pgTable("twitch_accounts", {
   status: text("status", { enum: ["pending", "active", "expired", "revoked", "error"] }).notNull().default("pending"),
   lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
   lockedUntil: timestamp("locked_until", { withTimezone: true }),
-  // Watch worker: farm drops on this account; `watching` is refreshed every tick, stale `watchingAt` = worker is down.
+  // Watch worker: farm drop campaigns on this account; `watching` is refreshed every tick, stale `watchingAt` = worker is down.
   autoWatch: boolean("auto_watch").notNull().default(false),
+  // Farm badge campaigns separately from drops; the worker still picks the stream itself.
+  farmBadges: boolean("farm_badges").notNull().default(false),
   // Whether a sync claims finished drops / badges for this account; both on by default.
   autoClaimDrops: boolean("auto_claim_drops").notNull().default(true),
   autoClaimBadges: boolean("auto_claim_badges").notNull().default(true),
@@ -62,7 +72,9 @@ export const campaigns = pgTable("campaigns", {
   // Subscriptions (own or gifted) on the campaign's channels that earn the drop instead of watch time.
   requiredSubs: integer("required_subs"),
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
-});
+},
+  (t) => [index("campaigns_kind_ends_at").on(t.kind, t.endsAt)],
+);
 
 export const progress = pgTable(
   "progress",
@@ -78,7 +90,7 @@ export const progress = pgTable(
     accountConnected: boolean("account_connected"),
     fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("progress_account_campaign").on(t.accountId, t.campaignId)],
+  (t) => [uniqueIndex("progress_account_campaign").on(t.accountId, t.campaignId), index("progress_campaign_id").on(t.campaignId)],
 );
 
 export const syncRuns = pgTable(

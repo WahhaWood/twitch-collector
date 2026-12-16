@@ -31,6 +31,7 @@ export type CampaignSummary = {
   campaignExternalId: string | null;
   campaignName: string;
   gameName: string | null;
+  kind: "drop" | "badge";
   imageUrl: string | null;
   endsAt: Date | null;
   drops: number;
@@ -166,6 +167,8 @@ export function summarizeCampaigns(items: StatItem[], now: Date): CampaignSummar
       campaignExternalId: first.campaignExternalId,
       campaignName: first.campaignName ?? first.name,
       gameName: first.gameName,
+      // Mixed campaigns exist (drops + badges of one campaign): any drop makes the campaign a drop campaign.
+      kind: list.every((i) => i.kind === "badge") ? "badge" : "drop",
       imageUrl: list.find((i) => i.imageUrl)?.imageUrl ?? null,
       endsAt,
       drops: list.length,
@@ -199,6 +202,11 @@ export function skipRetryAt(s: { reason: "user" | "no_progress"; createdAt: Date
 // `wanted` null = the mode is off and every reward counts.
 export function onlyWanted<T extends Pick<StatItem, "campaignId">>(items: T[], wanted: ReadonlySet<number> | null): T[] {
   return wanted ? items.filter((i) => wanted.has(i.campaignId)) : items;
+}
+
+// Separate switches for drop and badge campaigns: the worker only farms the kinds turned on for the account.
+export function byKinds<T extends Pick<StatItem, "kind">>(items: T[], drops: boolean, badges: boolean): T[] {
+  return items.filter((i) => (i.kind === "badge" ? badges : drops));
 }
 
 // What to do now, per account: claim finished drops, watch the most urgent feasible campaign, then link game accounts

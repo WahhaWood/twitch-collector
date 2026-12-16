@@ -120,6 +120,13 @@
       "when": 1794351853813,
       "tag": "0016_farm_selected",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797438383901,
+      "tag": "0017_farm_badges_indices",
+      "breakpoints": true
     }
   ]
 }

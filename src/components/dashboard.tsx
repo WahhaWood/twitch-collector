@@ -338,8 +338,9 @@ function Avatar({ login, avatarUrl, size }: { login: string; avatarUrl?: string 
   );
 }
 
-function NowWatching({ kind, login, displayName, avatarUrl, campaignName, account, progress, streaks }: {
+function NowWatching({ kind, itemKind, login, displayName, avatarUrl, campaignName, account, progress, streaks }: {
   kind: "drop" | "streak" | "points";
+  itemKind?: "drop" | "badge" | null;
   login: string;
   displayName: string;
   avatarUrl?: string | null;
@@ -377,7 +378,7 @@ function NowWatching({ kind, login, displayName, avatarUrl, campaignName, accoun
               ? "Серия просмотра"
               : kind === "points"
                 ? `Баллы канала${channel?.pointsBalance != null ? ` · ${channel.pointsBalance.toLocaleString("ru")}` : ""}`
-                : `Дропсы: ${campaignName ?? "кампания"}`}</div>
+                : `${itemKind === "badge" ? "Значки" : "Дропсы"}: ${campaignName ?? "кампания"}`}</div>
         </div>
         {goal && (
           <div className="text-2xl leading-none font-medium tracking-[-.02em] md:text-[30px]">

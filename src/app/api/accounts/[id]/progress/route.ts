@@ -19,6 +19,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/accounts/[id]/p
       displayName: twitchAccounts.displayName,
       status: twitchAccounts.status,
       lastSyncedAt: twitchAccounts.lastSyncedAt,
+      farmBadges: twitchAccounts.farmBadges,
       farmSelected: twitchAccounts.farmSelected,
     })
     .from(twitchAccounts)
@@ -36,6 +37,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/accounts/[id]/p
       accountLinkUrl: campaigns.accountLinkUrl,
       gameName: campaigns.gameName,
       imageUrl: campaigns.imageUrl,
+      startsAt: campaigns.startsAt,
       endsAt: campaigns.endsAt,
       requiredMinutes: campaigns.requiredMinutes,
       requiredSubs: campaigns.requiredSubs,

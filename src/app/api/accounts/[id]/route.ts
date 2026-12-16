@@ -21,7 +21,7 @@ export async function DELETE(_req: Request, ctx: RouteContext<"/api/accounts/[id
 }
 
 const patch = z
-  .object({ autoWatch: z.boolean(), autoClaimDrops: z.boolean(), autoClaimBadges: z.boolean(), autoClaimPoints: z.boolean(), farmSelected: z.boolean() })
+  .object({ autoWatch: z.boolean(), farmBadges: z.boolean(), autoClaimDrops: z.boolean(), autoClaimBadges: z.boolean(), autoClaimPoints: z.boolean(), farmSelected: z.boolean() })
   .partial()
   .refine((v) => Object.keys(v).length > 0);
 
@@ -37,7 +37,7 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/accounts/[id]"
     .update(twitchAccounts)
     .set(parsed.data)
     .where(ownedAccount(user.id, id))
-    .returning({ id: twitchAccounts.id, autoWatch: twitchAccounts.autoWatch, autoClaimDrops: twitchAccounts.autoClaimDrops, autoClaimBadges: twitchAccounts.autoClaimBadges, autoClaimPoints: twitchAccounts.autoClaimPoints, farmSelected: twitchAccounts.farmSelected });
+    .returning({ id: twitchAccounts.id, autoWatch: twitchAccounts.autoWatch, farmBadges: twitchAccounts.farmBadges, autoClaimDrops: twitchAccounts.autoClaimDrops, autoClaimBadges: twitchAccounts.autoClaimBadges, autoClaimPoints: twitchAccounts.autoClaimPoints, farmSelected: twitchAccounts.farmSelected });
   if (!updated.length) return apiError(404, "not_found", "Account not found");
   return Response.json(updated[0]);
 }

@@ -13,7 +13,7 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "@/db";
 import { skippedCampaigns, streakChannels, twitchAccounts, type WatchTarget, type WorkerStatus } from "@/db/schema";
 import { loadItems, loadLive, loadSkipped, loadWanted } from "./stats-data";
-import { campaignKey, onlyWanted, plan, type StatItem } from "./stats";
+import { campaignKey, byKinds, onlyWanted, plan, type StatItem } from "./stats";
 import { notify } from "./notify";
 import { syncAccount, withFreshToken } from "./sync";
 import { TwitchError } from "./twitch";
@@ -113,6 +113,7 @@ export function dropCandidates(
         avatarUrl: c.avatarUrl,
         campaignName: i.campaignName,
         campaignKey: i.key,
+        itemKind: i.kind,
         reward: i.next?.name,
         etaMin: i.next?.remainingMinutes ?? null,
       })),
@@ -225,7 +226,7 @@ export async function tick(now = Date.now()) {
 async function tickAccount(a: Account, mine: Streak[], wanted: ReadonlySet<number> | null, now: number) {
   const state = states.get(a.id) ?? newState();
   states.set(a.id, state);
-  if (!a.autoWatch && !mine.length) {
+  if (!a.autoWatch && !a.farmBadges && !mine.length) {
     if (a.watching?.length || a.workerStatus) await setWatching(a.id, null, null);
     states.delete(a.id);
     return;
@@ -268,14 +269,15 @@ function errorCode(e: unknown): string {
 }
 
 async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<number> | null, state: State, now: number) {
+  const farming = a.autoWatch || a.farmBadges;
   const due = syncDueAt(state.syncedAt, state.watches.map((w) => w.etaAt));
-  if (a.autoWatch && now >= due) {
+  if (farming && now >= due) {
     state.syncedAt = now;
     const r = await syncAccount(a.id);
     if (r.status !== "skipped") log(a, `sync ${r.status}${r.code ? ` ${r.code}` : ""}${r.claimed ? `, claimed ${r.claimed}` : ""}`);
     state.plannedAt = 0; // fresh progress and live channels
   }
-  const config = `${a.autoWatch}|${wanted ? [...wanted].sort().join(",") : "all"}|${streaks.map((s) => `${s.id}${s.points ? "p" : ""}`).join(",")}`;
+  const config = `${a.autoWatch}|${a.farmBadges}|${wanted ? [...wanted].sort().join(",") : "all"}|${streaks.map((s) => `${s.id}${s.points ? "p" : ""}`).join(",")}`;
   const waiting = streaks.some((s) => !s.live);
   if (config !== state.config || now - state.plannedAt > planInterval(waiting)) {
     state.config = config;
@@ -313,7 +315,7 @@ async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<num
     await claimChests(a, streaks, state.watches);
   }
   await checkProgress(a, state, now);
-  const targets = state.watches.map(({ kind, login, displayName, campaignName, reward, avatarUrl }) => ({ kind, login, displayName, campaignName, reward, avatarUrl }));
+  const targets = state.watches.map(({ kind, login, displayName, itemKind, campaignName, reward, avatarUrl }) => ({ kind, login, displayName, itemKind, campaignName, reward, avatarUrl }));
   await setWatching(a.id, targets, {
     state: targets.length ? "watching" : "idle",
     reason: targets.length ? "ok" : state.idle.reason,
@@ -343,12 +345,13 @@ async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number>
     let items: StatItem[] = [];
     let watchable = 0;
     let starving: string[] = []; // watchable campaigns that have no usable live channel right now
-    if (a.autoWatch) {
+    const farming = a.autoWatch || a.farmBadges;
+    if (farming) {
       items = await loadItems([a.id], new Date(now), true);
       const ids = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
       const skipped = await loadSkipped([a.id], new Date(now));
       // The stall baseline below needs every drop of the campaign; only the plan sees just the marked ones.
-      const p = plan(onlyWanted(items, marked), await loadLive(ids, new Date(now)), new Date(now), new Set(skipped.map((s) => s.campaignKey)));
+      const p = plan(onlyWanted(byKinds(items, a.autoWatch, a.farmBadges), marked), await loadLive(ids, new Date(now)), new Date(now), new Set(skipped.map((s) => s.campaignKey)));
       watchable = p.filter((i) => i.action === "watch" && i.risk !== "impossible").length;
       drops = dropCandidates(p, activeOffline(state.offline, now), state.tried);
       const served = new Set(drops.map((d) => d.campaignKey));
@@ -389,11 +392,11 @@ async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number>
         minuteAt: 0,
         seen: new Set(),
       });
-      log(a, `watching ${c.login} (${c.kind === "drop" ? `drops: ${c.reward ?? "?"}, campaign ${c.campaignName ?? "?"}` : c.kind})`);
+      log(a, `watching ${c.login} (${c.kind === "drop" ? `${c.itemKind === "badge" ? "badge" : "drops"}: ${c.reward ?? "?"}, campaign ${c.campaignName ?? "?"}` : c.kind})`);
     }
     state.watches = next;
     state.idle = {
-      reason: !a.autoWatch ? "waiting_streamers" : watchable === 0 ? "no_campaigns" : "no_live",
+      reason: !farming ? "waiting_streamers" : watchable === 0 ? "no_campaigns" : "no_live",
       detail: (watchable > 0 ? [...new Set(starving)].slice(0, 4).join(", ") : streaks.filter((s) => !s.live).map((s) => s.displayName).join(", ")) || null,
     };
   });

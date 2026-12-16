@@ -122,6 +122,14 @@ describe("discovery queries", () => {
     expect(pickChannels(edges)).toEqual(["1", "2", "4"]);
   });
 
+  it("samples the most watched channels of a category first", () => {
+    const edge = (channel: string, game: string, viewers: number) => ({
+      node: { viewersCount: viewers, broadcaster: { id: channel }, game: { id: game } },
+    });
+    const edges = [edge("small", "g", 5), edge("big", "g", 900), edge("mid", "g", 100), edge("other", "g2", 7)];
+    expect(pickChannels(edges)).toEqual(["big", "mid", "other"]);
+  });
+
   it("flattens channel campaigns, skipping offline channels", () => {
     expect(channelCampaigns({ c0: { viewerDropCampaigns: [{ id: "x" }] }, c1: null, c2: { viewerDropCampaigns: null } })).toEqual([{ id: "x" }]);
   });
@@ -144,8 +152,13 @@ describe("allowedLive", () => {
     expect(rows.map((r) => r.login)).toEqual(["l1", "l3"]);
   });
 
+  it("treats a campaign without allow rules as game-wide", () => {
+    const rows = allowedLive([{ id: "b", game: { id: "g1" } }], edges, 2);
+    expect(rows.map((r) => r.login)).toEqual(["l2", "l4"]);
+  });
+
   it("skips campaigns without game or allow info", () => {
-    expect(allowedLive([{ id: "a", allow: { isEnabled: false } }, { id: "b", game: { id: "g1" } }], edges)).toEqual([]);
+    expect(allowedLive([{ id: "a", allow: { isEnabled: false } }, { id: "c" }], edges)).toEqual([]);
   });
 });
 

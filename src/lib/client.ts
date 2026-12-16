@@ -7,6 +7,8 @@ export type Account = {
   status: AccountStatus;
   lastSyncedAt: string | null;
   autoWatch: boolean;
+  // Farm badge campaigns separately; the worker picks a stream of the badge's category itself.
+  farmBadges: boolean;
   autoClaimDrops: boolean;
   autoClaimBadges: boolean;
   autoClaimPoints: boolean;
@@ -17,7 +19,14 @@ export type Account = {
   workerStatus: WorkerStatus | null;
 };
 
-export type WatchTarget = { kind: "drop" | "streak" | "points"; login: string; displayName: string; campaignName?: string | null; reward?: string | null };
+export type WatchTarget = {
+  kind: "drop" | "streak" | "points";
+  login: string;
+  displayName: string;
+  itemKind?: "drop" | "badge" | null;
+  campaignName?: string | null;
+  reward?: string | null;
+};
 export type WorkerStatus = {
   state: "watching" | "idle" | "error";
   reason: "no_campaigns" | "no_live" | "waiting_streamers" | "error" | "ok";
@@ -80,6 +89,21 @@ export type ProgressItem = {
 export type LiveChannel = { login: string; displayName: string; viewers: number | null; title: string | null; avatarUrl: string | null };
 export type Reward = { name: string; imageUrl: string | null; awardedAt: string; accountName?: string };
 
+export type BadgeItem = ProgressItem & { startsAt: string | null; wanted: boolean };
+export type BadgesResponse = {
+  accounts: {
+    id: number;
+    login: string;
+    displayName: string;
+    status: AccountStatus;
+    lastSyncedAt: string | null;
+    farmBadges: boolean;
+    farmSelected: boolean;
+    items: BadgeItem[];
+  }[];
+  live: Record<string, LiveChannel[]>;
+};
+
 export type ProgressResponse = {
   account: Account;
   items: ProgressItem[];
@@ -94,6 +118,7 @@ export type CampaignSummary = {
   campaignExternalId: string | null;
   campaignName: string;
   gameName: string | null;
+  kind: "drop" | "badge";
   imageUrl: string | null;
   endsAt: string | null;
   drops: number;

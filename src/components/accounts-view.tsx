@@ -74,7 +74,7 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
   const canSync = account.status === "active" || account.status === "error";
   const line = workerLine(account, now, hasStreaks);
 
-  async function setFlag(flag: Partial<Pick<Account, "autoWatch" | "autoClaimDrops" | "autoClaimBadges" | "autoClaimPoints" | "farmSelected">>) {
+  async function setFlag(flag: Partial<Pick<Account, "autoWatch" | "farmBadges" | "autoClaimDrops" | "autoClaimBadges" | "autoClaimPoints" | "farmSelected">>) {
     setToggling(true);
     try {
       await api(`/api/accounts/${account.id}`, {
@@ -139,7 +139,17 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
               <div className="text-sm font-medium">Автопросмотр дропсов</div>
               <p className="text-xs text-mut">
                 Воркер сам открывает стримы самых срочных кампаний, набирает минуты и забирает готовые награды. Это неофициальный способ — Twitch может
-                ограничить аккаунт. Каналы со страницы «Серии просмотра» смотрятся независимо от этого переключателя.
+                ограничить аккаунт. Значки включаются отдельным переключателем, а каналы со страницы «Серии просмотра» смотрятся независимо от него.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-start gap-3">
+            <Switch checked={account.farmBadges} busy={toggling} onChange={(farmBadges) => setFlag({ farmBadges })} label={`Фарм значков для ${account.displayName}`} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium">Фарм значков</div>
+              <p className="text-xs text-mut">
+                Воркер сам подбирает стрим в нужной категории для доступных значков (включая недавно вышедшие), набирает минуты и забирает их.
+                Не зависит от автопросмотра дропсов; отметки ★ тоже учитываются при включённом «только отмеченные».
               </p>
             </div>
           </div>
@@ -151,6 +161,10 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
                 Воркер фармит только дропсы и значки, отмеченные звёздочкой на{" "}
                 <Link href={`/accounts/${account.id}`} className="text-acc-t hover:text-fg">
                   странице наград
+                </Link>{" "}
+                или на{" "}
+                <Link href="/badges" className="text-acc-t hover:text-fg">
+                  странице значков
                 </Link>
                 , и не тратит время на остальные кампании.
               </p>

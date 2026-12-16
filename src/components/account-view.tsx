@@ -8,10 +8,11 @@ import { isReady, ProgressRow, useNow } from "./progress-row";
 import { AccountBadge, Button, Card, Empty, ErrorBox, Notice, Segmented, Skeleton, Switch, Thumb } from "./ui";
 import { useSync } from "./use-sync";
 
-type Filter = "active" | "wanted" | "claimed" | "all";
+type Filter = "active" | "wanted" | "badges" | "claimed" | "all";
 const FILTERS: { value: Filter; label: string }[] = [
   { value: "active", label: "Что ещё можно получить" },
   { value: "wanted", label: "Отмеченные ★" },
+  { value: "badges", label: "Значки" },
   { value: "claimed", label: "Уже получено" },
   { value: "all", label: "Всё" },
 ];
@@ -37,7 +38,7 @@ const SECTIONS: { bucket: Bucket; title: string; hint: string; open: boolean; fi
 ];
 
 // In-progress first (closest to done on top), then by status order.
-export function sortProgress(items: ProgressItem[]) {
+export function sortProgress<T extends ProgressItem>(items: T[]): T[] {
   const score = (i: ProgressItem) => (isReady(i) ? -1 : ORDER[i.status]);
   return [...items].sort(
     (a, b) =>
@@ -63,8 +64,9 @@ export function AccountView({ id }: { id: string }) {
   const canSync = account.status === "active" || account.status === "error";
   const count = (b: Bucket) => items.filter((i) => bucketOf(i) === b).length;
   const wantedOpen = items.filter((i) => i.wanted && ["progress", "waiting", "link"].includes(bucketOf(i))).length;
-  const shown = filter === "wanted" ? items.filter((i) => i.wanted) : items;
-  const sections = SECTIONS.filter((x) => x.filters.includes(filter === "wanted" ? "all" : filter))
+  const shown = filter === "wanted" ? items.filter((i) => i.wanted) : filter === "badges" ? items.filter((i) => i.kind === "badge") : items;
+  const sectionFilter = filter === "wanted" || filter === "badges" ? "all" : filter;
+  const sections = SECTIONS.filter((x) => x.filters.includes(sectionFilter as Filter))
     .map((x) => ({ ...x, list: sortProgress(shown.filter((i) => bucketOf(i) === x.bucket)) }))
     .filter((x) => x.list.length);
 

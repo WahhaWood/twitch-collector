@@ -30,6 +30,7 @@ export async function loadAccounts(userId: number) {
       displayName: twitchAccounts.displayName,
       status: twitchAccounts.status,
       lastSyncedAt: twitchAccounts.lastSyncedAt,
+      farmBadges: twitchAccounts.farmBadges,
       farmSelected: twitchAccounts.farmSelected,
     })
     .from(twitchAccounts)
@@ -242,3 +243,72 @@ export async function buildPlan(userId: number, now = new Date()) {
 }
 
 export type Plan = Awaited<ReturnType<typeof buildPlan>>;
+
+// Every open badge campaign the account's sync has seen, with live channels to farm it on.
+export async function buildBadges(userId: number, now = new Date()) {
+  const accounts = (await loadAccounts(userId)).filter((a) => a.status !== "revoked");
+  const ids = accounts.map((a) => a.id);
+  const rows = ids.length
+    ? await db()
+        .select({
+          accountId: progress.accountId,
+          campaignId: campaigns.id,
+          kind: campaigns.kind,
+          name: campaigns.name,
+          campaignName: campaigns.campaignName,
+          campaignExternalId: campaigns.campaignExternalId,
+          accountLinkUrl: campaigns.accountLinkUrl,
+          gameName: campaigns.gameName,
+          imageUrl: campaigns.imageUrl,
+          startsAt: campaigns.startsAt,
+          endsAt: campaigns.endsAt,
+          requiredMinutes: campaigns.requiredMinutes,
+          requiredSubs: campaigns.requiredSubs,
+          minutesWatched: progress.minutesWatched,
+          subsCurrent: progress.subsCurrent,
+          status: progress.status,
+          source: progress.source,
+          accountConnected: progress.accountConnected,
+          fetchedAt: progress.fetchedAt,
+          wanted: sql<boolean>`${wantedRewards.campaignId} is not null`,
+        })
+        .from(progress)
+        .innerJoin(campaigns, eq(campaigns.id, progress.campaignId))
+        .leftJoin(wantedRewards, and(eq(wantedRewards.accountId, progress.accountId), eq(wantedRewards.campaignId, progress.campaignId)))
+        .where(
+          and(
+            inArray(progress.accountId, ids),
+            eq(campaigns.kind, "badge"),
+            or(isNull(campaigns.endsAt), gt(campaigns.endsAt, now)),
+          ),
+        )
+        .orderBy(desc(campaigns.startsAt), asc(campaigns.endsAt))
+    : [];
+  const items = rows.map((r) => ({ ...r, status: effectiveStatus(r.status, r.endsAt, now) }));
+  const campaignIds = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
+  const channels = await loadLive(campaignIds, now);
+  const live: Record<string, Omit<(typeof channels)[number], "campaignExternalId">[]> = {};
+  for (const { campaignExternalId, ...c } of channels.sort((a, b) => (b.viewers ?? 0) - (a.viewers ?? 0))) {
+    (live[campaignExternalId] ??= []).push(c);
+  }
+  return {
+    accounts: accounts.map((a) => ({
+      id: a.id,
+      login: a.login,
+      displayName: a.displayName,
+      status: a.status,
+      lastSyncedAt: a.lastSyncedAt,
+      farmBadges: a.farmBadges,
+      farmSelected: a.farmSelected,
+      items: items
+        .filter((i) => i.accountId === a.id)
+        .map(({ accountId, ...i }) => {
+          void accountId;
+          return i;
+        }),
+    })),
+    live,
+  };
+}
+
+export type Badges = Awaited<ReturnType<typeof buildBadges>>;

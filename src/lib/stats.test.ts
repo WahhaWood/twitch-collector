@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   byGame,
+  byKinds,
   dailySeries,
   dayKey,
   effectiveStatus,
@@ -160,6 +161,17 @@ describe("onlyWanted", () => {
     expect(plan(onlyWanted(items, new Set()), [], now)).toEqual([]);
     const done = [...items.slice(1), item({ campaignExternalId: "a", campaignId: 1, requiredMinutes: 30, status: "claimed", minutesWatched: 30 })];
     expect(plan(onlyWanted(done, new Set([1])), [], now)).toEqual([]);
+  });
+});
+
+describe("byKinds", () => {
+  const items = [item({ campaignId: 1, kind: "drop" }), item({ campaignId: 2, kind: "badge" }), item({ campaignId: 3, kind: "badge" })];
+
+  it("keeps only the kinds the account farms", () => {
+    expect(byKinds(items, true, false).map((i) => i.campaignId)).toEqual([1]);
+    expect(byKinds(items, false, true).map((i) => i.campaignId)).toEqual([2, 3]);
+    expect(byKinds(items, true, true)).toHaveLength(3);
+    expect(byKinds(items, false, false)).toEqual([]);
   });
 });
 

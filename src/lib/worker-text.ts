@@ -8,14 +8,20 @@ export type WorkerLine = {
 };
 
 const KIND = { drop: "дропсы", streak: "серия просмотра", points: "баллы" } as const;
-// With drops off, the worker still watches channels from the «Серии» page: say so, or the switch looks broken.
-const DROPS_OFF = "Дропсы не смотрит: автопросмотр дропсов выключен. Эти каналы — со страницы «Серии».";
+const targetKind = (w: { kind: keyof typeof KIND; itemKind?: "drop" | "badge" | null }) =>
+  w.kind === "drop" && w.itemKind === "badge" ? "значок" : KIND[w.kind];
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
-export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watchingAt" | "workerStatus"> & Partial<Pick<Account, "farmSelected">>, now: number, hasStreaks = false): WorkerLine {
+export function workerLine(
+  a: Pick<Account, "autoWatch" | "watching" | "watchingAt" | "workerStatus"> & Partial<Pick<Account, "farmSelected" | "farmBadges">>,
+  now: number,
+  hasStreaks = false,
+): WorkerLine {
   const up = workerUp(a, now);
-  if (!a.autoWatch && !hasStreaks) return { tone: "off", title: "Автопросмотр выключен", detail: "Награды копятся только если вы сами смотрите стримы." };
+  const farmBadges = !!a.farmBadges;
+  const farming = a.autoWatch || farmBadges;
+  if (!farming && !hasStreaks) return { tone: "off", title: "Автопросмотр выключен", detail: "Награды копятся только если вы сами смотрите стримы." };
   if (!up) {
     return {
       tone: "warn",
@@ -32,10 +38,21 @@ export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watching
     };
   }
   // A drops channel can linger for a minute after the switch is turned off, until the worker re-reads the account.
-  const watching = (a.watching ?? []).filter((w) => a.autoWatch || w.kind !== "drop");
+  const watching = (a.watching ?? []).filter((w) => w.kind !== "drop" || (w.itemKind === "badge" ? farmBadges : a.autoWatch));
   if (watching.length) {
-    const parts = watching.map((w) => `${w.displayName} (${KIND[w.kind]})`);
-    return { tone: "ok", title: `Смотрит: ${parts.join(", ")}`, detail: a.autoWatch ? null : DROPS_OFF };
+    const parts = watching.map((w) => `${w.displayName} (${targetKind(w)})`);
+    const off = [
+      !a.autoWatch ? "Дропсы не смотрит: автопросмотр дропсов выключен." : null,
+      !farmBadges ? "Значки не фармит: фарм значков выключен." : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const fromStreaks = watching.every((w) => w.kind !== "drop");
+    return {
+      tone: "ok",
+      title: `Смотрит: ${parts.join(", ")}`,
+      detail: a.autoWatch && farmBadges ? null : `${off}${fromStreaks ? " Эти каналы — со страницы «Серии»." : ""}`,
+    };
   }
   switch (s?.reason) {
     case "no_campaigns":
@@ -44,7 +61,11 @@ export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watching
         title: "Воркер работает, смотреть пока нечего",
         detail: a.farmSelected
           ? "Включено «только отмеченные»: среди отмеченных наград нечего набирать (не отмечено, уже получено, пропущено или не успеть). Отметьте награды на странице аккаунта."
-          : "Нет кампаний, которые имеет смысл смотреть (всё получено, пропущено или не успеть).",
+          : !a.autoWatch
+            ? "Автопросмотр дропсов выключен: нет значков, которые имеет смысл фармить (всё получено, пропущено или не успеть)."
+            : !farmBadges
+              ? "Фарм значков выключен: нет дропсов, которые имеет смысл смотреть (всё получено, пропущено или не успеть)."
+              : "Нет кампаний, которые имеет смысл смотреть (всё получено, пропущено или не успеть).",
       };
     case "no_live":
       return { tone: "idle", title: "Ждём живые стримы", detail: `Подходящие кампании есть, но канал для них не нашёлся или стример не в эфире. Воркер проверяет каждые несколько минут.${s.detail ? ` Ждут канал: ${s.detail}.` : ""}` };

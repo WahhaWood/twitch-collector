@@ -9,6 +9,7 @@ describe("workerLine", () => {
   it("says automatic watching is off when nothing asks for it", () => {
     expect(workerLine({ ...base, autoWatch: false }, now).tone).toBe("off");
     expect(workerLine({ ...base, autoWatch: false }, now, true).tone).not.toBe("off");
+    expect(workerLine({ ...base, autoWatch: false, farmBadges: true }, now).tone).not.toBe("off");
   });
 
   it("reports a worker that stopped writing its heartbeat", () => {
@@ -24,8 +25,23 @@ describe("workerLine", () => {
   });
 
   it("lists what is being watched", () => {
-    const l = workerLine({ ...base, watching: [{ kind: "drop", login: "a", displayName: "A" }, { kind: "streak", login: "b", displayName: "B" }] }, now);
-    expect(l).toMatchObject({ tone: "ok", title: "Смотрит: A (дропсы), B (серия просмотра)" });
+    const l = workerLine({ ...base, watching: [{ kind: "drop", itemKind: "drop", login: "a", displayName: "A" }, { kind: "streak", login: "b", displayName: "B" }] }, now, false);
+    expect(l.title).toBe("Смотрит: A (дропсы), B (серия просмотра)");
+    const badge = workerLine(
+      { ...base, autoWatch: false, farmBadges: true, watching: [{ kind: "drop", itemKind: "badge", login: "c", displayName: "C" }] },
+      now,
+    );
+    expect(badge.title).toBe("Смотрит: C (значок)");
+    expect(badge.detail).toContain("Дропсы не смотрит");
+    expect(badge.detail).not.toContain("Значки не фармит");
+  });
+
+  it("tells badge-only and drops-only idle accounts which kind is off", () => {
+    const idle = (flags: { autoWatch: boolean; farmBadges: boolean }) =>
+      workerLine({ ...base, ...flags, workerStatus: { state: "idle", reason: "no_campaigns", detail: null } }, now);
+    expect(idle({ autoWatch: false, farmBadges: true }).detail).toContain("нет значков");
+    expect(idle({ autoWatch: true, farmBadges: false }).detail).toContain("Фарм значков выключен");
+    expect(idle({ autoWatch: true, farmBadges: true }).detail).not.toContain("выключен");
   });
 
   it("hides a lingering drops channel and says drops are off when only streak channels are watched", () => {

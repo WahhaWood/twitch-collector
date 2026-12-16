@@ -118,23 +118,44 @@ export function channelsQuery(ids: string[]): string {
 }
 
 // A few channels per game: campaigns limited to specific channels show up only there.
+// The most watched streams are sampled first, so popular categories reveal their campaigns.
 export function pickChannels(edges: StreamEdge[], perGame = 2): string[] {
-  const perGameCount = new Map<string, number>();
-  const picked: string[] = [];
+  const byGame = new Map<string, StreamEdge[]>();
   for (const e of edges) {
     const channel = e.node?.broadcaster?.id;
+    if (!channel) continue;
     const game = e.node?.game?.id ?? "";
-    const n = perGameCount.get(game) ?? 0;
-    if (!channel || n >= perGame || picked.includes(channel)) continue;
-    perGameCount.set(game, n + 1);
-    picked.push(channel);
+    const list = byGame.get(game);
+    if (list) list.push(e);
+    else byGame.set(game, [e]);
+  }
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  for (const list of byGame.values()) {
+    const top = [...list].sort((a, b) => (b.node?.viewersCount ?? 0) - (a.node?.viewersCount ?? 0));
+    let n = 0;
+    for (const e of top) {
+      const channel = e.node?.broadcaster?.id;
+      if (!channel || seen.has(channel)) continue;
+      seen.add(channel);
+      picked.push(channel);
+      if (++n >= perGame) break;
+    }
   }
   return picked;
 }
 
+// Channels explicitly listed by a campaign's allow rule; queried in addition to the stream sample.
+export function allowChannelIds(campaigns: GqlCampaign[]): string[] {
+  const ids = new Set<string>();
+  for (const c of campaigns) for (const ch of c.allow?.channels ?? []) if (ch?.id) ids.add(ch.id);
+  return [...ids];
+}
+
 // Live channels per campaign taken from its own channel rules: Twitch does not always list an open campaign
 // (e.g. one already in the inventory) in a channel's viewerDropCampaigns, so its game's streams are used instead.
-// Campaigns with an allow-list get the listed channels that are live; campaigns without a game get nothing.
+// Campaigns with an allow-list get the listed channels that are live; without allow rules any stream of the game counts;
+// campaigns without a game get nothing here (channel badges come from viewerDropCampaigns).
 export function allowedLive(campaigns: GqlCampaign[], edges: StreamEdge[], perCampaign = 5): LiveChannelRow[] {
   const byGame = new Map<string, StreamEdge[]>();
   const byChannel = new Map<string, StreamEdge>();
@@ -147,8 +168,7 @@ export function allowedLive(campaigns: GqlCampaign[], edges: StreamEdge[], perCa
   }
   const rows: LiveChannelRow[] = [];
   for (const c of campaigns) {
-    if (!c.allow) continue;
-    const pool = c.allow.isEnabled
+    const pool = c.allow?.isEnabled
       ? (c.allow.channels ?? []).flatMap((ch) => (ch?.id && byChannel.has(ch.id) ? [byChannel.get(ch.id)!] : []))
       : c.game?.id
         ? (byGame.get(c.game.id) ?? [])

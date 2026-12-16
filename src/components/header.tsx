@@ -9,6 +9,7 @@ import { fetcher } from "@/lib/client";
 const LINKS = [
   { href: "/", label: "Главная" },
   { href: "/accounts", label: "Аккаунты" },
+  { href: "/badges", label: "Значки" },
   { href: "/catalog", label: "Все награды" },
   { href: "/streaks", label: "Серии просмотра" },
   { href: "/stats", label: "Статистика" },

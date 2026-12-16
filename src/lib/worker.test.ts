@@ -41,7 +41,7 @@ const streak = (id: number, login: string, over: Partial<Parameters<typeof strea
 });
 
 const item = (over: Partial<PlanItem & { endsAt: Date | null }>) =>
-  ({ action: "watch", risk: "ok", campaignName: "C", channels: [], ...over }) as unknown as Parameters<typeof dropCandidates>[0][number];
+  ({ action: "watch", risk: "ok", kind: "drop", campaignName: "C", channels: [], ...over }) as unknown as Parameters<typeof dropCandidates>[0][number];
 const ch = (login: string) => ({ login, displayName: login.toUpperCase(), viewers: 1, title: null, avatarUrl: null });
 
 describe("streakCandidates", () => {
@@ -85,7 +85,12 @@ describe("dropCandidates", () => {
       new Set(["a1"]),
     );
     expect(out.map((c) => c.login)).toEqual(["a2", "b1"]);
-    expect(out[0]).toEqual({ kind: "drop", login: "a2", displayName: "A2", avatarUrl: null, campaignName: "A", campaignKey: "camp-a", reward: undefined, etaMin: null });
+    expect(out[0]).toEqual({ kind: "drop", login: "a2", displayName: "A2", avatarUrl: null, campaignName: "A", campaignKey: "camp-a", itemKind: "drop", reward: undefined, etaMin: null });
+  });
+
+  it("marks badge campaign candidates so the UI can tell them from drops", () => {
+    const out = dropCandidates([item({ campaignName: "Badge", key: "badge", kind: "badge", channels: [ch("b")] })], new Set());
+    expect(out[0]).toMatchObject({ itemKind: "badge", campaignKey: "badge" });
   });
 
   it("skips channels where watching this campaign did not count, but only for that campaign", () => {

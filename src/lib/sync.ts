@@ -3,12 +3,14 @@ import { db } from "@/db";
 import { campaigns, liveChannels, loginAttempts, progress, progressHistory, rewards, syncRuns, twitchAccounts } from "@/db/schema";
 import { decrypt, encrypt } from "./crypto";
 import {
+  allowChannelIds,
   allowedLive,
   channelCampaigns,
   claimId,
   type ChannelsData,
   CHANNELS_PER_QUERY,
   channelsQuery,
+  type GqlCampaign,
   INVENTORY_QUERY,
   type InventoryData,
   type LiveChannelRow,
@@ -28,6 +30,7 @@ const LOCK_MS = 60_000;
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const STREAM_PAGES = 45; // ~1300 live drops-enabled streams (~12 s): reaches every game that has drops, not just the biggest
 const MAX_CHANNELS = 250;
+const MAX_EXTRA_CHANNELS = 150; // allow-listed channels outside the stream sample: needed for streamer badges
 const STREAMS_TTL_MS = 5 * 60_000; // the stream list is the same for everyone; the worker syncs far more often than it changes
 
 export type SyncResult = { status: "ok" | "failed" | "skipped"; code?: string; claimed?: number };
@@ -44,14 +47,24 @@ export async function fetchDropSources(accessToken: string) {
 
   const edges = await fetchStreams(accessToken);
   const channels = pickChannels(edges).slice(0, MAX_CHANNELS);
-  const campaigns = [];
+  const campaigns: GqlCampaign[] = [];
   const live: LiveChannelRow[] = [];
-  for (let i = 0; i < channels.length; i += CHANNELS_PER_QUERY) {
-    const ids = channels.slice(i, i + CHANNELS_PER_QUERY);
-    const data = await gql<ChannelsData>(accessToken, channelsQuery(ids));
-    campaigns.push(...channelCampaigns(data));
-    live.push(...toLiveChannels(edges, ids, data));
-  }
+  const queried = new Set<string>();
+  const queryChannels = async (ids: string[]) => {
+    for (let i = 0; i < ids.length; i += CHANNELS_PER_QUERY) {
+      const batch = ids.slice(i, i + CHANNELS_PER_QUERY);
+      const data = await gql<ChannelsData>(accessToken, channelsQuery(batch));
+      campaigns.push(...channelCampaigns(data));
+      live.push(...toLiveChannels(edges, batch, data));
+      batch.forEach((id) => queried.add(id));
+    }
+  };
+  await queryChannels(channels);
+  // Channel-listed campaigns (often streamer-specific badges) may name channels the stream sample missed.
+  const extra = allowChannelIds([...(inventory.currentUser?.inventory?.dropCampaignsInProgress ?? []), ...campaigns])
+    .filter((id) => !queried.has(id))
+    .slice(0, MAX_EXTRA_CHANNELS);
+  await queryChannels(extra);
   const known = [...(inventory.currentUser?.inventory?.dropCampaignsInProgress ?? []), ...campaigns];
   live.push(...allowedLive(known, edges));
   return { inventory, campaigns, live };

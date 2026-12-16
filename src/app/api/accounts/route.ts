@@ -14,6 +14,7 @@ export async function GET() {
       status: twitchAccounts.status,
       lastSyncedAt: twitchAccounts.lastSyncedAt,
       autoWatch: twitchAccounts.autoWatch,
+      farmBadges: twitchAccounts.farmBadges,
       autoClaimDrops: twitchAccounts.autoClaimDrops,
       autoClaimBadges: twitchAccounts.autoClaimBadges,
       autoClaimPoints: twitchAccounts.autoClaimPoints,
