@@ -1,3 +1,11 @@
+# twitch-collector
+Next.js (App Router) + TS + Drizzle + Supabase Postgres; веб на Vercel, воркер в GitHub Actions. Спека: plan-mvp.md, задачи: Plan.md.
+- Base branch: `main`. Work on `agent/<slug>`, auto-push every verified step, merge into the base only on request (global rules). Push в `main` = деплой на Vercel.
+- На VPS: `export PATH=/opt/node26/bin:$PATH` (системный node 18 не подходит). test/typecheck/lint/build идут нативно, qnode не нужен.
+- Проверка: `npm test && npm run typecheck && npm run lint`; миграции: `npm run db:generate`. Новую миграцию применять к прод-базе до пуша в `main`: воркер читает `select *` и падает без колонки.
+- Токены Twitch только в шифрованном виде (src/lib/crypto.ts), не логировать. Неизвестный прогресс = `unknown`, никогда не `claimed`.
+- `npm run worker` трогает реальные Twitch-аккаунты: без просьбы не запускать.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know
