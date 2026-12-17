@@ -1,7 +1,7 @@
-import { and, count, eq, ne } from "drizzle-orm";
+import { and, count, eq, ne, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { db } from "@/db";
-import { syncRuns, twitchAccounts } from "@/db/schema";
+import { syncRuns, twitchAccounts, users } from "@/db/schema";
 import { MAX_ACCOUNTS } from "@/lib/accounts";
 import { apiError, getCurrentUser } from "@/lib/auth";
 import { encrypt } from "@/lib/crypto";
@@ -34,39 +34,56 @@ export async function POST() {
     return apiError(502, "twitch_error", "Twitch request failed");
   }
 
-  const [existing] = await db()
-    .select({ id: twitchAccounts.id, userId: twitchAccounts.userId, status: twitchAccounts.status })
-    .from(twitchAccounts)
-    .where(eq(twitchAccounts.twitchUserId, identity.id));
-  if (existing && existing.userId !== user.id) {
-    return apiError(409, "account_taken", "This Twitch account is connected to another user");
-  }
-  if (!existing || existing.status === "revoked") {
-    const [{ n }] = await db()
-      .select({ n: count() })
+  const result = await db().transaction(async (tx) => {
+    // Different Twitch identities still share this user's account cap. Serialize before counting.
+    const [owner] = await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for("update");
+    if (!owner) return { kind: "unauthorized" } as const;
+
+    const [existing] = await tx
+      .select({ userId: twitchAccounts.userId, status: twitchAccounts.status })
       .from(twitchAccounts)
-      .where(and(eq(twitchAccounts.userId, user.id), ne(twitchAccounts.status, "revoked")));
-    if (n >= MAX_ACCOUNTS) return apiError(409, "account_limit", `At most ${MAX_ACCOUNTS} accounts allowed`);
-  }
+      .where(eq(twitchAccounts.twitchUserId, identity.id));
+    if (existing && existing.userId !== user.id) return { kind: "account_taken" } as const;
 
-  const values = {
-    login: identity.login,
-    displayName: identity.displayName,
-    accessTokenEnc: encrypt(tokens.accessToken, key),
-    refreshTokenEnc: tokens.refreshToken ? encrypt(tokens.refreshToken, key) : null,
-    tokenExpiresAt: tokens.expiresAt,
-    status: "active" as const,
-    lockedUntil: null,
-  };
-  const [account] = await db()
-    .insert(twitchAccounts)
-    .values({ userId: user.id, twitchUserId: identity.id, ...values })
-    .onConflictDoUpdate({ target: twitchAccounts.twitchUserId, set: values })
-    .returning({ id: twitchAccounts.id });
-  await db()
-    .insert(syncRuns)
-    .values({ accountId: account.id, finishedAt: new Date(), status: "ok", errorCode: "account_connected" });
+    if (!existing || existing.status === "revoked") {
+      const [{ n }] = await tx
+        .select({ n: count() })
+        .from(twitchAccounts)
+        .where(and(eq(twitchAccounts.userId, user.id), ne(twitchAccounts.status, "revoked")));
+      if (n >= MAX_ACCOUNTS) return { kind: "account_limit" } as const;
+    }
 
+    const values = {
+      login: identity.login,
+      displayName: identity.displayName,
+      accessTokenEnc: encrypt(tokens.accessToken, key),
+      refreshTokenEnc: tokens.refreshToken ? encrypt(tokens.refreshToken, key) : null,
+      tokenExpiresAt: tokens.expiresAt,
+      status: "active" as const,
+      lockedUntil: null,
+    };
+    // Another local user locks a different owner row, so the unique Twitch identity constraint
+    // needs its own ownership guard even when our preliminary lookup found nothing.
+    const [account] = await tx
+      .insert(twitchAccounts)
+      .values({ userId: user.id, twitchUserId: identity.id, ...values })
+      .onConflictDoUpdate({
+        target: twitchAccounts.twitchUserId,
+        set: { ...values, credentialGeneration: sql`${twitchAccounts.credentialGeneration} + 1` },
+        setWhere: eq(twitchAccounts.userId, user.id),
+      })
+      .returning({ id: twitchAccounts.id });
+    if (!account) return { kind: "account_taken" } as const;
+
+    await tx.insert(syncRuns)
+      .values({ accountId: account.id, finishedAt: new Date(), status: "ok", errorCode: "account_connected" });
+    return { kind: "connected", account } as const;
+  });
+
+  if (result.kind === "unauthorized") return apiError(401, "unauthorized", "Login required");
+  if (result.kind === "account_taken") return apiError(409, "account_taken", "This Twitch account is connected to another user");
+  if (result.kind === "account_limit") return apiError(409, "account_limit", `At most ${MAX_ACCOUNTS} accounts allowed`);
+  const { account } = result;
   const sync = await syncAccount(account.id);
   return Response.json({ status: "connected", accountId: account.id, sync });
 }

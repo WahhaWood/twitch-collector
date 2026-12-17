@@ -5,7 +5,7 @@ import { progress, twitchAccounts, wantedRewards } from "@/db/schema";
 import { accountIdParam, ownedAccount } from "@/lib/accounts";
 import { apiError, getCurrentUser } from "@/lib/auth";
 
-const body = z.object({ campaignId: z.number().int().positive() });
+const body = z.object({ campaignId: z.number().int().positive().max(2_147_483_647) });
 
 async function owned(req: Request, ctx: RouteContext<"/api/accounts/[id]/wanted">) {
   const user = await getCurrentUser();

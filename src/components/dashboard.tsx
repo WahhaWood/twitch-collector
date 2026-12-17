@@ -113,8 +113,8 @@ export function Dashboard({ name }: { name: string }) {
 }
 
 async function loadProgress(ids: number[]): Promise<Progress> {
-  const all = await Promise.all(ids.map((id) => fetcher<ProgressResponse>(`/api/accounts/${id}/progress`)));
-  return Object.fromEntries(all.map((r) => [r.account.id, r.items]));
+  const all = await Promise.allSettled(ids.map((id) => fetcher<ProgressResponse>(`/api/accounts/${id}/progress`)));
+  return Object.fromEntries(all.flatMap((r, i) => r.status === "fulfilled" ? [[ids[i], r.value.items] as const] : []));
 }
 
 function Onboarding({ hello, onConnected }: { hello: string; onConnected: () => void }) {
@@ -222,12 +222,13 @@ function ToDo({ accounts, plan, progress, onDone }: { accounts: Account[]; plan?
   const links = (plan?.accounts ?? []).flatMap((a) => a.items.filter((i) => i.action === "link").map((i) => ({ ...i, accountName: a.displayName })));
   const byGame = new Map<string, typeof links>();
   for (const l of links) byGame.set(l.gameName ?? "Другое", [...(byGame.get(l.gameName ?? "Другое") ?? []), l]);
+  const incomplete = progress && accounts.some((account) => !Object.hasOwn(progress, account.id));
   const nothing = !claims.length && !blocked.length && !expired.length && !links.length;
 
   return (
     <section className="flex flex-col gap-2">
       <h2 className={kicker}>Что нужно сделать вам</h2>
-      {nothing && <p className="text-sm text-mut">{progress ? "Сейчас от вас ничего не требуется. Всё, что можно, делается автоматически." : "Проверяем…"}</p>}
+      {nothing && <p className="text-sm text-mut">{incomplete ? "Не удалось проверить прогресс всех аккаунтов." : progress ? "Сейчас от вас ничего не требуется. Всё, что можно, делается автоматически." : "Проверяем…"}</p>}
       {expired.map((a) => (
         <Row key={`e${a.id}`} icon="!" title={`Переподключите аккаунт ${a.displayName}`} sub="Twitch отозвал доступ: данные не обновляются.">
           <Link href="/accounts" className={primary}>
@@ -630,6 +631,7 @@ function Accounts({ accounts, progress, now }: { accounts: Account[]; progress?:
               <AccountBadge status={a.status} />
               <span className="ml-auto text-xs text-mut">{now ? timeAgo(a.lastSyncedAt, now) : "…"}</span>
             </div>
+            {progress && !Object.hasOwn(progress, a.id) && <p className="text-sm text-bad">Не удалось загрузить прогресс этого аккаунта.</p>}
             {sortProgress(progress?.[a.id] ?? [])
               .slice(0, 3)
               .map((i) => {

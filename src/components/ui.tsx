@@ -95,32 +95,11 @@ export function Thumb({ src, alt, size = "md" }: { src: string | null; alt: stri
   return <img src={src} alt={alt} loading="lazy" className={`${box} shrink-0 rounded-lg bg-track object-cover`} />;
 }
 
-export function Segmented<T extends string | number>({ options, value, onChange, label }: {
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (v: T) => void;
-  label: string;
-}) {
-  return (
-    <div role="radiogroup" aria-label={label} className="flex gap-1 self-start rounded-lg bg-sf2 p-1">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          role="radio"
-          aria-checked={value === o.value}
-          onClick={() => onChange(o.value)}
-          className={`rounded-md px-3 py-1.5 text-sm ${value === o.value ? "bg-sf font-medium shadow-sm" : "text-mut"}`}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
+export { Segmented } from "./segmented";
 
 export function ErrorBox({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded-lg border border-bad bg-bad-bg px-3 py-2 text-sm text-bad">
+    <div role="alert" className="rounded-lg border border-bad bg-bad-bg px-3 py-2 text-sm text-bad">
       {children}
     </div>
   );

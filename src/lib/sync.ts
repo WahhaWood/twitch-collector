@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { campaigns, liveChannels, loginAttempts, progress, progressHistory, rewards, syncRuns, twitchAccounts } from "@/db/schema";
+import { campaigns, liveChannels, loginAttempts, progress, progressHistory, rewards, syncRuns, twitchAccounts, wantedRewards } from "@/db/schema";
 import { decrypt, encrypt } from "./crypto";
 import {
   allowedLive,
@@ -75,49 +75,55 @@ async function fetchStreams(accessToken: string): Promise<StreamEdge[]> {
 
 export async function syncAccount(accountId: number): Promise<SyncResult> {
   const now = new Date();
-  const [account] = await db()
-    .update(twitchAccounts)
-    .set({ lockedUntil: new Date(now.getTime() + LOCK_MS) })
-    .where(
-      and(
-        eq(twitchAccounts.id, accountId),
-        isNotNull(twitchAccounts.accessTokenEnc),
-        or(isNull(twitchAccounts.lockedUntil), lt(twitchAccounts.lockedUntil, now)),
-      ),
-    )
-    .returning();
-  if (!account) return { status: "skipped" };
-
-  const [run] = await db().insert(syncRuns).values({ accountId }).returning({ id: syncRuns.id });
-  let result: SyncResult;
+  const lease = new Date(now.getTime() + LOCK_MS);
+  const acquired = await db().transaction(async (tx) => {
+    const [account] = await tx.update(twitchAccounts)
+      .set({ lockedUntil: lease })
+      .where(and(eq(twitchAccounts.id, accountId), isNotNull(twitchAccounts.accessTokenEnc),
+        or(isNull(twitchAccounts.lockedUntil), lt(twitchAccounts.lockedUntil, now))))
+      .returning();
+    if (!account) return null;
+    const [run] = await tx.insert(syncRuns).values({ accountId }).returning({ id: syncRuns.id });
+    return { account, run };
+  });
+  if (!acquired) return { status: "skipped" };
+  const { account, run } = acquired;
+  const fence = and(eq(twitchAccounts.id, accountId),
+    eq(twitchAccounts.credentialGeneration, account.credentialGeneration), eq(twitchAccounts.lockedUntil, lease));
+  let result: SyncResult = { status: "failed", code: "internal" };
   try {
     const { parsed, claimed } = await withFreshToken(account, async (token) => {
       const parsed = await fetchDrops(token, now);
       return { parsed, claimed: await claimReady(token, account.twitchUserId, parsed, account) };
     });
-    await store(accountId, parsed, now);
-    await db()
-      .update(twitchAccounts)
-      .set({ status: "active", lastSyncedAt: now, lockedUntil: null })
-      .where(eq(twitchAccounts.id, accountId));
-    result = { status: "ok", ...(claimed ? { claimed } : {}) };
+    const saved = await db().transaction(async (tx) => {
+      // The guarded row update locks this generation through the whole snapshot.
+      const [owner] = await tx.update(twitchAccounts)
+        .set({ status: "active", lastSyncedAt: now, lockedUntil: null }).where(fence)
+        .returning({ id: twitchAccounts.id });
+      if (owner) await store(tx, accountId, parsed, now);
+      await tx.update(syncRuns).set({
+        finishedAt: new Date(), status: owner ? "ok" : "partial",
+        errorCode: owner ? null : "stale_sync",
+      }).where(eq(syncRuns.id, run.id));
+      return Boolean(owner);
+    });
+    result = saved ? { status: "ok", ...(claimed ? { claimed } : {}) } : { status: "skipped", code: "stale_sync" };
+
   } catch (e) {
     const code = e instanceof TwitchError ? e.code : "internal";
     const expired = code === "unauthorized";
     // Failed accounts still count as synced so a broken one does not hog every cron batch.
-    await db()
-      .update(twitchAccounts)
-      .set({ status: expired ? "expired" : "error", lastSyncedAt: now, lockedUntil: null })
-      .where(eq(twitchAccounts.id, accountId));
-    if (!(e instanceof TwitchError)) console.error("sync failed", accountId, e instanceof Error ? e.message : "unknown");
-    result = { status: "failed", code: expired ? "token_expired" : code };
-    await db()
-      .update(syncRuns)
-      .set({ finishedAt: new Date(), status: "failed", errorCode: result.code, errorSummary: summary(e) })
-      .where(eq(syncRuns.id, run.id));
-    return result;
+    await db().transaction(async (tx) => {
+      const [owner] = await tx.update(twitchAccounts)
+        .set({ status: expired ? "expired" : "error", lastSyncedAt: now, lockedUntil: null }).where(fence)
+        .returning({ id: twitchAccounts.id });
+      result = owner ? { status: "failed", code: expired ? "token_expired" : code } : { status: "skipped", code: "stale_sync" };
+      await tx.update(syncRuns).set({ finishedAt: new Date(), status: owner ? "failed" : "partial",
+        errorCode: result.code, errorSummary: owner ? summary(e) : null }).where(eq(syncRuns.id, run.id));
+    });
+    if (!(e instanceof TwitchError)) console.error("sync failed", accountId);
   }
-  await db().update(syncRuns).set({ finishedAt: new Date(), status: "ok" }).where(eq(syncRuns.id, run.id));
   return result;
 }
 
@@ -158,7 +164,18 @@ export async function withFreshToken<T>(account: Account, fn: (token: string) =>
       refreshTokenEnc: tokens.refreshToken ? encrypt(tokens.refreshToken, key) : account.refreshTokenEnc,
       tokenExpiresAt: tokens.expiresAt,
     };
-    await db().update(twitchAccounts).set(fresh).where(eq(twitchAccounts.id, account.id));
+    const owner = and(eq(twitchAccounts.id, account.id),
+      eq(twitchAccounts.credentialGeneration, account.credentialGeneration), isNotNull(twitchAccounts.accessTokenEnc));
+    const [saved] = await db().update(twitchAccounts).set(fresh)
+      .where(and(owner, eq(twitchAccounts.accessTokenEnc, account.accessTokenEnc!))).returning({ id: twitchAccounts.id });
+    if (!saved) {
+      const [current] = await db().select().from(twitchAccounts).where(owner);
+      if (!current?.accessTokenEnc) throw new Error("Account connection changed during token refresh");
+      Object.assign(account, current);
+      token = decrypt(current.accessTokenEnc, key);
+      refreshed = true;
+      return;
+    }
     Object.assign(account, fresh); // the worker keeps accounts cached between ticks
     token = tokens.accessToken;
     refreshed = true;
@@ -186,9 +203,11 @@ export function historyEntry(prev: Prev | undefined, next: Prev): { delta: numbe
   return { delta: Math.max(0, gained) };
 }
 
-async function store(accountId: number, parsed: Parsed, now: Date) {
+type Transaction = Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0];
+
+async function store(tx: Transaction, accountId: number, parsed: Parsed, now: Date) {
   if (parsed.rewards.length) {
-    await db()
+    await tx
       .insert(rewards)
       .values(parsed.rewards.map((r) => ({ accountId, ...r })))
       .onConflictDoUpdate({
@@ -197,7 +216,7 @@ async function store(accountId: number, parsed: Parsed, now: Date) {
       });
   }
   if (parsed.live.length) {
-    await db()
+    await tx
       .insert(liveChannels)
       .values(dedupeLive(parsed.live).map((l) => ({ ...l, seenAt: now })))
       .onConflictDoUpdate({
@@ -213,7 +232,7 @@ async function store(accountId: number, parsed: Parsed, now: Date) {
       });
   }
   if (!parsed.drops.length) return;
-  const rows = await db()
+  const rows = await tx
     .insert(campaigns)
     .values(parsed.drops.map((d) => ({ ...d, lastSeenAt: now })))
     .onConflictDoUpdate({
@@ -246,7 +265,7 @@ async function store(accountId: number, parsed: Parsed, now: Date) {
     fetchedAt: now,
   }));
 
-  const before = await db()
+  const before = await tx
     .select({ campaignId: progress.campaignId, minutesWatched: progress.minutesWatched, status: progress.status })
     .from(progress)
     .where(eq(progress.accountId, accountId));
@@ -255,9 +274,9 @@ async function store(accountId: number, parsed: Parsed, now: Date) {
     const entry = historyEntry(prev.get(v.campaignId), v);
     return entry ? [{ accountId, campaignId: v.campaignId, minutesWatched: v.minutesWatched, status: v.status, delta: entry.delta, at: now }] : [];
   });
-  if (history.length) await db().insert(progressHistory).values(history);
+  if (history.length) await tx.insert(progressHistory).values(history);
 
-  await db()
+  await tx
     .insert(progress)
     .values(values)
     .onConflictDoUpdate({
@@ -291,26 +310,21 @@ export async function pruneOldRows(now = new Date()) {
   await db().delete(liveChannels).where(lt(liveChannels.seenAt, dayAgo));
   // The stats page shows at most 90 days.
   await db().delete(progressHistory).where(lt(progressHistory.at, new Date(now.getTime() - 100 * 24 * 60 * 60_000)));
-  // Sync stores every channel badge Twitch lists (~1000 a day); ones that ended a week ago untouched
-  // by any account are noise and bloat every progress read. Batches: progress has no campaign_id index,
-  // so one big cascade runs past the statement timeout.
   const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60_000);
-  for (;;) {
-    const stale = await db()
-      .select({ id: campaigns.id })
-      .from(campaigns)
-      .where(
-        and(
-          lt(campaigns.endsAt, weekAgo),
-          sql`not exists (select 1 from ${progress} where ${progress.campaignId} = ${campaigns.id}
-            and (${progress.status} in ('claimed', 'in_progress') or coalesce(${progress.minutesWatched}, 0) > 0 or coalesce(${progress.subsCurrent}, 0) > 0))`,
-          sql`not exists (select 1 from ${progressHistory} where ${progressHistory.campaignId} = ${campaigns.id})`,
-        ),
-      )
-      .limit(500);
-    if (!stale.length) break;
-    const ids = stale.map((c) => c.id);
-    await db().delete(progress).where(inArray(progress.campaignId, ids));
-    await db().delete(campaigns).where(inArray(campaigns.id, ids));
-  }
+  const eligible = and(
+    lt(campaigns.endsAt, weekAgo),
+    sql`not exists (select 1 from ${progress} where ${progress.campaignId} = ${campaigns.id}
+      and (${progress.status} in ('claimed', 'in_progress') or coalesce(${progress.minutesWatched}, 0) > 0 or coalesce(${progress.subsCurrent}, 0) > 0))`,
+    sql`not exists (select 1 from ${progressHistory} where ${progressHistory.campaignId} = ${campaigns.id})`,
+    sql`not exists (select 1 from ${wantedRewards} where ${wantedRewards.campaignId} = ${campaigns.id})`,
+  );
+  await db().transaction(async (tx) => {
+    // Snapshots upsert the parent before writing children, and new associations
+    // take a conflicting FK key-share lock. Re-evaluate using a fresh statement
+    // snapshot after locking the parent rows, then use its FK cascades.
+    const rows = await tx.select({ id: campaigns.id }).from(campaigns).where(eligible)
+      .orderBy(campaigns.id).limit(500).for("update", { skipLocked: true });
+    if (rows.length) await tx.delete(campaigns)
+      .where(and(inArray(campaigns.id, rows.map((row) => row.id)), eligible));
+  }, { isolationLevel: "read committed" });
 }

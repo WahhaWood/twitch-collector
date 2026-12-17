@@ -15,6 +15,7 @@ export type StatItem = {
   minutesWatched: number | null;
   subsCurrent: number | null;
   status: ProgressStatus;
+  startsAt?: Date | null;
   endsAt: Date | null;
   accountConnected: boolean | null;
   accountLinkUrl: string | null;
@@ -75,7 +76,33 @@ const isOpen = (i: StatItem) => i.status === "in_progress" || i.status === "not_
 
 // "YYYY-MM-DD" in the viewer's time zone, so days split at their midnight, not UTC.
 export function dayKey(d: Date, tz: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, calendar: "iso8601", numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
+  const part = (type: "year" | "month" | "day") => parts.find((p) => p.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+export function campaignActive(item: { startsAt?: Date | null; endsAt: Date | null }, now: Date): boolean {
+  return (!item.startsAt || item.startsAt <= now) && (!item.endsAt || item.endsAt > now);
+}
+
+function shiftDay(day: string, count: number): string {
+  const date = new Date(day + "T00:00:00Z");
+  date.setUTCDate(date.getUTCDate() + count);
+  return date.toISOString().slice(0, 10);
+}
+
+// First instant belonging to the first calendar day in the requested window, even if civil midnight is skipped.
+export function calendarRange(days: number, now: Date, tz: string) {
+  const first = shiftDay(dayKey(now, tz), 1 - days);
+  const utc = new Date(first + "T00:00:00Z").getTime();
+  let lo = utc - 2 * DAY;
+  let hi = utc + 2 * DAY;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (dayKey(new Date(mid), tz) < first) lo = mid + 1;
+    else hi = mid;
+  }
+  return { since: new Date(lo), until: now };
 }
 
 export function validTimeZone(tz: string | null | undefined): string {
@@ -111,16 +138,17 @@ export type DailyPoint = { day: string; minutes: number; rewards: number };
 
 export function dailySeries(history: HistoryPoint[], rewards: RewardPoint[], days: number, now: Date, tz: string): DailyPoint[] {
   const series = new Map<string, DailyPoint>();
+  const today = dayKey(now, tz);
   for (let i = days - 1; i >= 0; i--) {
-    const day = dayKey(new Date(now.getTime() - i * DAY), tz);
+    const day = shiftDay(today, -i);
     series.set(day, { day, minutes: 0, rewards: 0 });
   }
   for (const w of watchedPerSync(history)) {
-    const p = series.get(dayKey(w.at, tz));
+    const p = w.at <= now ? series.get(dayKey(w.at, tz)) : undefined;
     if (p) p.minutes += w.minutes;
   }
   for (const r of rewards) {
-    const p = series.get(dayKey(r.awardedAt, tz));
+    const p = r.awardedAt <= now ? series.get(dayKey(r.awardedAt, tz)) : undefined;
     if (p) p.rewards += 1;
   }
   return [...series.values()];
@@ -145,7 +173,7 @@ export function risk(remainingMinutes: number | null, endsAt: Date | null, now: 
   return "ok";
 }
 
-export function summarizeCampaigns(items: StatItem[], now: Date): CampaignSummary[] {
+export function summarizeCampaigns(items: StatItem[], now: Date, onlyActive = false): CampaignSummary[] {
   const groups = new Map<string, StatItem[]>();
   for (const i of items) {
     const k = `${i.accountId}|${campaignKey(i)}`;
@@ -153,7 +181,7 @@ export function summarizeCampaigns(items: StatItem[], now: Date): CampaignSummar
   }
   return [...groups.values()].map((list) => {
     const first = list[0];
-    const open = list.filter(isOpen);
+    const open = list.filter((i) => (!onlyActive || campaignActive(i, now)) && isOpen(i));
     const watchBased = open.filter((i) => i.requiredMinutes && !isReady(i));
     const unknown = watchBased.some((i) => i.minutesWatched === null || i.status === "unknown");
     const remaining = watchBased.map((i) => ({ name: i.name, imageUrl: i.imageUrl, remainingMinutes: Math.max(0, i.requiredMinutes! - (i.minutesWatched ?? 0)) }));
@@ -170,7 +198,7 @@ export function summarizeCampaigns(items: StatItem[], now: Date): CampaignSummar
       endsAt,
       drops: list.length,
       claimed: list.filter((i) => i.status === "claimed").length,
-      ready: list.filter(isReady).length,
+      ready: (onlyActive ? open : list).filter(isReady).length,
       pending: watchBased.length,
       started: list.some((i) => i.status === "claimed" || (i.minutesWatched ?? 0) > 0),
       remainingMinutes,
@@ -204,14 +232,14 @@ export function onlyWanted<T extends Pick<StatItem, "campaignId">>(items: T[], w
 // What to do now, per account: claim finished drops, watch the most urgent feasible campaign, then link game accounts
 // (a campaign without a linked account awards nothing, so it is not worth watching until linked).
 // `live` should hold recently seen channels only; stale ones may be offline. `skipped` holds campaign keys the user hid.
-export function plan(items: StatItem[], live: LiveChannel[], now: Date, skipped: ReadonlySet<string> = new Set()): PlanItem[] {
+export function plan(items: StatItem[], live: LiveChannel[], now: Date, skipped: ReadonlySet<string> = new Set(), onlyActive = false): PlanItem[] {
   const channels = new Map<string, LiveChannel[]>();
   for (const l of live) channels.set(l.campaignExternalId, [...(channels.get(l.campaignExternalId) ?? []), l]);
-  const active = items.filter((i) => !i.endsAt || i.endsAt.getTime() > now.getTime());
+  const active = items.filter((i) => onlyActive ? campaignActive(i, now) : !i.endsAt || i.endsAt > now);
   const rank = { claim: 0, watch: 1, link: 2 };
 
   const out: { item: PlanItem; slack: number }[] = [];
-  for (const c of summarizeCampaigns(active, now)) {
+  for (const c of summarizeCampaigns(active, now, onlyActive)) {
     if (skipped.has(c.key)) continue;
     const action = c.ready > 0 ? "claim" : c.pending === 0 ? null : c.needsLink ? "link" : "watch";
     if (!action) continue;
@@ -282,7 +310,7 @@ export function syncHealth(runs: SyncRunRow[]): SyncHealth {
 export function totals(items: StatItem[], now: Date) {
   const count = (s: ProgressStatus) => items.filter((i) => i.status === s).length;
   const campaigns = summarizeCampaigns(
-    items.filter((i) => !i.endsAt || i.endsAt.getTime() > now.getTime()),
+    items.filter((i) => campaignActive(i, now)),
     now,
   );
   const known = items.filter((i) => i.status !== "unknown").length;
@@ -293,7 +321,7 @@ export function totals(items: StatItem[], now: Date) {
     notStarted: count("not_started"),
     expired: count("expired"),
     unknown: count("unknown"),
-    ready: items.filter(isReady).length,
+    ready: items.filter((i) => campaignActive(i, now) && isReady(i)).length,
     activeCampaigns: new Set(campaigns.map((c) => c.key)).size,
     remainingMinutes: campaigns.reduce((s, c) => s + (c.risk !== null && c.risk !== "impossible" ? (c.remainingMinutes ?? 0) : 0), 0),
     atRisk: campaigns.filter((c) => c.started && (c.risk === "impossible" || c.risk === "tight")).length,

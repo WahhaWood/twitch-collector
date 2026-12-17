@@ -71,31 +71,38 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
   const sync = useSync(account.id, onChange);
   const [removing, setRemoving] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const canSync = account.status === "active" || account.status === "error";
   const line = workerLine(account, now, hasStreaks);
 
   async function setFlag(flag: Partial<Pick<Account, "autoWatch" | "autoClaimDrops" | "autoClaimBadges" | "autoClaimPoints" | "farmSelected">>) {
     setToggling(true);
+    setActionError(null);
     try {
       await api(`/api/accounts/${account.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(flag),
       });
+      try { await onChange(); } catch { setActionError("Настройки сохранены, но данные не обновились. Перезагрузите страницу."); }
+    } catch {
+      setActionError("Не удалось сохранить настройки.");
     } finally {
       setToggling(false);
-      await onChange();
     }
   }
 
   async function disconnect() {
     if (!confirm(`Отключить ${account.displayName}? Токены будут удалены, история прогресса останется.`)) return;
     setRemoving(true);
+    setActionError(null);
     try {
       await api(`/api/accounts/${account.id}`, { method: "DELETE" });
+      try { await onChange(); } catch { setActionError("Аккаунт отключён, но список не обновился. Перезагрузите страницу."); }
+    } catch {
+      setActionError("Не удалось отключить аккаунт.");
     } finally {
       setRemoving(false);
-      await onChange();
     }
   }
 
@@ -200,6 +207,7 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
           Отключить
         </Button>
       </div>
+      {actionError && <ErrorBox>{actionError}</ErrorBox>}
       {sync.error && <ErrorBox>{sync.error}</ErrorBox>}
     </Card>
   );

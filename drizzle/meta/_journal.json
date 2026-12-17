@@ -120,6 +120,13 @@
       "when": 1794351853813,
       "tag": "0016_farm_selected",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797475480543,
+      "tag": "0017_compatible_sessions_and_sync",
+      "breakpoints": true
     }
   ]
 }

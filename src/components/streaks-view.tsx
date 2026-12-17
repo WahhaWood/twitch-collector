@@ -4,6 +4,7 @@ import { type FormEvent, useState } from "react";
 import useSWR from "swr";
 import { api, ApiError, fetcher, type StreakChannel, type StreaksResponse, workerUp } from "@/lib/client";
 import { errorText, timeAgo } from "@/lib/format";
+import { CHANNEL_VIEW_MAX_AGE_MS, readFreshness } from "@/lib/view-freshness";
 import { useNow } from "./progress-row";
 import { Button, Card, Empty, ErrorBox, Notice, PageHead, Pill, Skeleton, Switch, Thumb } from "./ui";
 
@@ -47,7 +48,7 @@ export function StreaksView() {
             Добавьте стримера ниже. Когда он выйдет в эфир, воркер откроет трансляцию и посмотрит {goal} минут, а затем освободит место для дропсов.
             Эфир должен идти от 10 минут, а с прошлого эфира должно пройти больше 30 минут.
           </p>
-          <p>Twitch не сообщает, засчитал ли он серию. «Засчитано» здесь значит только одно: мы досмотрели нужное время.</p>
+          <p>«Время набрано» относится к текущему эфиру и не означает, что Twitch уже засчитал серию. Число эфиров и баллы показаны по последней проверке.</p>
           <p>
             Переключатель «баллы» оставляет стрим открытым и после серии, чтобы копились баллы канала. Twitch засчитывает просмотр не больше чем на
             двух каналах сразу, поэтому места идут по очереди: дропсы, серии, затем баллы. Сундучки с баллами воркер забирает сам, если это
@@ -137,43 +138,50 @@ function AccountStreaks({ account, channels, goalSeconds, now, onChange }: {
         <p className="text-sm text-mut">Пока никого. Вставьте логин стримера выше — например, того, чьи эфиры вы смотрите регулярно.</p>
       ) : (
         <ul className="flex flex-col divide-y divide-line">
-          {channels.map((c) => (
-            <li key={c.id} className="flex items-center gap-3 py-2">
-              <Thumb src={c.avatarUrl} alt="" size="sm" />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <a href={`https://www.twitch.tv/${c.login}`} target="_blank" rel="noreferrer" className="truncate font-medium hover:text-acc-t">
-                  {c.displayName}
-                </a>
-                <span className="text-xs text-mut">
-                  {c.live && c.liveSince ? `в эфире с ${new Date(c.liveSince).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "не в эфире"}
-                  {c.checkedAt && ` · проверено ${timeAgo(c.checkedAt, now)}`}
-                </span>
-              </div>
-              <div className="flex shrink-0 flex-col items-end text-sm leading-tight tabular-nums text-mut">
-                <span title="Стрик просмотров на Twitch: эфиров подряд">🔥 {c.streakCount}</span>
-                {c.pointsBalance != null && (
-                  <span className="flex items-center gap-1" title={`${c.pointsName ?? "Баллы канала"}: ${c.pointsBalance.toLocaleString("ru")}`}>
-                    {c.pointsIconUrl ? (
-                      // Twitch CDN icon, 36 px source for 18 px on retina; next/image would need a remote pattern.
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={c.pointsIconUrl} alt="" className="size-[1.1em] object-contain" loading="lazy" />
-                    ) : (
-                      "💎"
-                    )}
-                    {POINTS.format(c.pointsBalance)}
+          {channels.map((c) => {
+            const freshness = readFreshness(c.checkedAt, now, CHANNEL_VIEW_MAX_AGE_MS);
+            const fresh = freshness === "recent";
+            return (
+              <li key={c.id} className="flex items-center gap-3 py-2">
+                <Thumb src={c.avatarUrl} alt="" size="sm" />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <a href={`https://www.twitch.tv/${c.login}`} target="_blank" rel="noreferrer" className="truncate font-medium hover:text-acc-t">
+                    {c.displayName}
+                  </a>
+                  <span className="text-xs text-mut">
+                    {!fresh ? "Эфир не подтверждён" : c.live && c.liveSince ? `в эфире с ${new Date(c.liveSince).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "не в эфире"}
+                    {c.checkedAt && now > 0 && ` · проверено ${timeAgo(c.checkedAt, now)}`}
                   </span>
-                )}
-              </div>
-              <label className="flex items-center gap-1.5 text-xs text-mut" title="Смотреть и после серии, чтобы копились баллы канала">
-                <Switch checked={c.points} onChange={(v) => setPoints(c, v)} label={`Баллы канала ${c.displayName}`} />
-                <span className="hidden sm:inline">баллы</span>
-              </label>
-              <StreakState channel={c} goalSeconds={goalSeconds} />
-              <Button variant="danger" onClick={() => remove(c)} aria-label={`Убрать ${c.displayName}`}>
-                ✕
-              </Button>
-            </li>
-          ))}
+                </div>
+                <div className="flex shrink-0 flex-col items-end text-sm leading-tight tabular-nums text-mut">
+                  <span title="Серия Twitch по последней проверке">
+                    {freshness === "missing" ? "Серия: —" : `Серия: ${c.streakCount}`}
+                  </span>
+                  {freshness !== "missing" && c.pointsBalance != null && (
+                    <span className="flex items-center gap-1" title={`${c.pointsName ?? "Баллы канала"}: ${c.pointsBalance.toLocaleString("ru")}`}>
+                      {c.pointsIconUrl ? (
+                        // Twitch CDN icon, 36 px source for 18 px on retina; next/image would need a remote pattern.
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={c.pointsIconUrl} alt="" className="size-[1.1em] object-contain" loading="lazy" />
+                      ) : (
+                        "💎"
+                      )}
+                      {POINTS.format(c.pointsBalance)}
+                    </span>
+                  )}
+                </div>
+                <label className="flex items-center gap-1.5 text-xs text-mut" title="Смотреть и после серии, чтобы копились баллы канала">
+                  <Switch checked={c.points} onChange={(v) => setPoints(c, v)} label={`Баллы канала ${c.displayName}`} />
+                  <span className="hidden sm:inline">баллы</span>
+                </label>
+                {fresh ? <StreakState channel={c} goalSeconds={goalSeconds} />
+                  : <Pill tone="bg-sf2 text-mut">{freshness === "stale" ? "устарело" : "нет свежих данных"}</Pill>}
+                <Button variant="danger" onClick={() => remove(c)} aria-label={`Убрать ${c.displayName}`}>
+                  ✕
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </Card>
@@ -184,7 +192,7 @@ function StreakState({ channel, goalSeconds }: { channel: StreakChannel; goalSec
   const minutes = Math.floor(channel.watchedSeconds / 60);
   const goal = Math.round(goalSeconds / 60);
   if (channel.watchedSeconds >= goalSeconds) {
-    return <Pill tone="bg-ok-bg text-ok">досмотрено</Pill>;
+    return <Pill tone="bg-ok-bg text-ok">время набрано</Pill>;
   }
   if (channel.live) {
     return (

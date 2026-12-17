@@ -68,12 +68,12 @@
   --color-bad: var(--bad);
   --color-bad-bg: var(--bad-bg);
   --color-avatar: #f3f5fe;
-  --font-sans: var(--font-inter);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "Liberation Mono", monospace;
 }
 
 body {
-  font-family: var(--font-inter), system-ui, sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
 }
 

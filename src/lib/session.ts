@@ -1,27 +1,16 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 
 export const SESSION_COOKIE = "session";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-// Cookie value: `${userId}.${expiresAtMs}.${hmac}`
-function mac(payload: string, secret: string) {
-  return createHmac("sha256", secret).update(payload).digest("base64url");
+// Only the keyed digest is stored. Legacy userId.expiry.signature cookies never
+// grant access because they have no server-side session that can be revoked.
+export function sessionDigest(value: string | undefined, secret: string): string | null {
+  if (!value || !/^v2\.[A-Za-z0-9_-]{43}$/.test(value)) return null;
+  return createHmac("sha256", secret).update(value).digest("hex");
 }
 
-export function signSession(userId: number, secret: string, now = Date.now()): string {
-  const payload = `${userId}.${now + SESSION_TTL_MS}`;
-  return `${payload}.${mac(payload, secret)}`;
-}
-
-export function verifySession(value: string | undefined, secret: string, now = Date.now()): number | null {
-  if (!value) return null;
-  const parts = value.split(".");
-  if (parts.length !== 3) return null;
-  const [id, exp, sig] = parts;
-  const expected = Buffer.from(mac(`${id}.${exp}`, secret));
-  const given = Buffer.from(sig);
-  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  const userId = Number(id);
-  if (!Number.isInteger(userId) || Number(exp) <= now) return null;
-  return userId;
+export function createSession(secret: string, now = Date.now()) {
+  const value = `v2.${randomBytes(32).toString("base64url")}`;
+  return { value, digest: sessionDigest(value, secret)!, expiresAt: new Date(now + SESSION_TTL_MS) };
 }

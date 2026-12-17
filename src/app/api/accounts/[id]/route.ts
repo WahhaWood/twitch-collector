@@ -1,6 +1,7 @@
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { syncRuns, twitchAccounts } from "@/db/schema";
+import { syncRuns, twitchAccounts, users } from "@/db/schema";
 import { accountIdParam, ownedAccount } from "@/lib/accounts";
 import { apiError, getCurrentUser } from "@/lib/auth";
 
@@ -10,13 +11,18 @@ export async function DELETE(_req: Request, ctx: RouteContext<"/api/accounts/[id
   if (!user) return apiError(401, "unauthorized", "Login required");
   const id = await accountIdParam(ctx.params);
   if (!id) return apiError(400, "bad_request", "Invalid account id");
-  const revoked = await db()
-    .update(twitchAccounts)
-    .set({ accessTokenEnc: null, refreshTokenEnc: null, tokenExpiresAt: null, status: "revoked", lockedUntil: null })
-    .where(ownedAccount(user.id, id))
-    .returning({ id: twitchAccounts.id });
-  if (!revoked.length) return apiError(404, "not_found", "Account not found");
-  await db().insert(syncRuns).values({ accountId: id, finishedAt: new Date(), status: "ok", errorCode: "account_revoked" });
+  const revoked = await db().transaction(async (tx) => {
+    const [owner] = await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for("update");
+    if (!owner) return false;
+    const [row] = await tx.update(twitchAccounts)
+      .set({ accessTokenEnc: null, refreshTokenEnc: null, tokenExpiresAt: null, status: "revoked", lockedUntil: null,
+        credentialGeneration: sql`${twitchAccounts.credentialGeneration} + 1` })
+      .where(ownedAccount(user.id, id)).returning({ id: twitchAccounts.id });
+    if (!row) return false;
+    await tx.insert(syncRuns).values({ accountId: id, finishedAt: new Date(), status: "ok", errorCode: "account_revoked" });
+    return true;
+  });
+  if (!revoked) return apiError(404, "not_found", "Account not found");
   return new Response(null, { status: 204 });
 }
 

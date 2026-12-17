@@ -3,15 +3,17 @@
 import { useState } from "react";
 import useSWR from "swr";
 import { type CatalogItem, fetcher, POLL_MS } from "@/lib/client";
-import { SUB_HINT, timeLeft } from "@/lib/format";
+import { isWatchBadge } from "@/lib/catalog-filters";
+import { dateTimeText, SUB_HINT, timeLeft } from "@/lib/format";
 import { useNow } from "./progress-row";
 import { Card, Empty, ErrorBox, KindBadge, Skeleton, Thumb } from "./ui";
 
-type Kind = "all" | "drop" | "badge";
+type Kind = "all" | "drop" | "badge" | "watch-badge";
 const KINDS: { value: Kind; label: string }[] = [
   { value: "all", label: "Все" },
   { value: "drop", label: "Дропсы" },
   { value: "badge", label: "Значки" },
+  { value: "watch-badge", label: "Значки за просмотр" },
 ];
 const WITHIN: { value: number; label: string }[] = [
   { value: 0, label: "Любая дата окончания" },
@@ -26,17 +28,20 @@ export function CatalogView() {
   const [kind, setKind] = useState<Kind>("all");
   const [game, setGame] = useState("");
   const [within, setWithin] = useState(0);
+  const [period, setPeriod] = useState<"all" | "active" | "upcoming">("all");
   const [query, setQuery] = useState("");
   const now = useNow();
-  const { data, error } = useSWR<{ items: CatalogItem[] }>(
-    kind === "all" ? "/api/campaigns" : `/api/campaigns?kind=${kind}`,
+  const { data, error } = useSWR<{ items: CatalogItem[]; active: CatalogItem[]; upcoming: CatalogItem[] }>(
+    kind === "all" || kind === "watch-badge" ? "/api/campaigns" : `/api/campaigns?kind=${kind}`,
     fetcher,
     { refreshInterval: POLL_MS, keepPreviousData: true },
   );
 
   if (error) return <ErrorBox>Не удалось загрузить каталог</ErrorBox>;
 
-  const items = data?.items ?? [];
+  const periodItems = (period === "all" ? data?.items : data?.[period]) ?? [];
+  const items = kind === "watch-badge" ? periodItems.filter(isWatchBadge) : periodItems;
+  const upcomingIds = new Set(data?.upcoming?.map((item) => item.id));
   const games = [...new Set(items.map((i) => i.gameName).filter((g): g is string => !!g))].sort((a, b) => a.localeCompare(b));
   const q = query.trim().toLowerCase();
   const shown = items.filter(
@@ -57,11 +62,13 @@ export function CatalogView() {
           aria-label="Поиск"
           className={`${SELECT} w-full sm:w-64`}
         />
-        <div className="flex gap-1 rounded-lg bg-sf2 p-1">
+        <div role="group" aria-label="Вид награды" className="flex flex-wrap gap-1 rounded-lg bg-sf2 p-1">
           {KINDS.map((k) => (
             <button
               key={k.value}
-              onClick={() => setKind(k.value)}
+              type="button"
+              aria-pressed={kind === k.value}
+              onClick={() => { setKind(k.value); setGame(""); }}
               className={`rounded-md px-3 py-1.5 text-sm ${kind === k.value ? "bg-sf font-medium shadow-sm" : "text-mut"}`}
             >
               {k.label}
@@ -74,6 +81,15 @@ export function CatalogView() {
             <option key={g}>{g}</option>
           ))}
         </select>
+        <select value={period} onChange={(e) => {
+          const value = e.target.value;
+          setPeriod(value === "active" || value === "upcoming" ? value : "all");
+          setGame("");
+        }} className={SELECT} aria-label="Период кампании">
+          <option value="all">Все кампании</option>
+          <option value="active">Идут сейчас</option>
+          <option value="upcoming">Скоро начнутся</option>
+        </select>
         <select value={within} onChange={(e) => setWithin(Number(e.target.value))} className={SELECT} aria-label="Окончание">
           {WITHIN.map((w) => (
             <option key={w.value} value={w.value}>
@@ -83,10 +99,20 @@ export function CatalogView() {
         </select>
       </div>
 
+      {kind === "watch-badge" && (
+        <p className="text-sm text-mut">
+          Показаны только значки с известным временем просмотра и без платных подписок.{" "}
+          <a href="https://www.twitch.tv/drops/inventory" className="text-acc-t underline">Открыть инвентарь Twitch</a>
+        </p>
+      )}
       {!data ? (
         <Skeleton rows={4} />
       ) : shown.length === 0 ? (
-        <Empty>{items.length ? "Ничего не подходит под фильтры." : "Каталог пуст: он заполняется при синхронизации аккаунтов."}</Empty>
+        <Empty>{!data.items.length
+          ? "В каталоге пока нет данных."
+          : kind === "watch-badge" && !items.length
+            ? "Нет значков с подтверждённым требованием просмотра за выбранный период."
+            : "Ничего не подходит под фильтры."}</Empty>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2">
           {shown.map((item) => (
@@ -99,7 +125,7 @@ export function CatalogView() {
                 </div>
                 <p className="truncate text-xs text-mut">{[item.gameName, item.campaignName].filter(Boolean).join(" · ")}</p>
                 <p className="mt-1 text-xs text-mut">
-                  {[item.requiredMinutes ? `${item.requiredMinutes} мин просмотра` : item.requiredSubs ? SUB_HINT : null, timeLeft(item.endsAt, now)]
+                  {[item.requiredMinutes ? `${item.requiredMinutes} мин просмотра` : item.requiredSubs ? SUB_HINT : null, upcomingIds.has(item.id) && item.startsAt ? `Начало: ${dateTimeText(item.startsAt)}` : timeLeft(item.endsAt, now)]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>

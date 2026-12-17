@@ -3,7 +3,8 @@
 import { useState } from "react";
 import useSWR from "swr";
 import { api, ApiError, fetcher, POLL_MS, type ProgressItem, type ProgressResponse } from "@/lib/client";
-import { dateTimeText, percent, timeAgo } from "@/lib/format";
+import { dateTimeText, percent } from "@/lib/format";
+import { newestTwitchProgress, readFreshness, REWARD_VIEW_MAX_AGE_MS } from "@/lib/view-freshness";
 import { isReady, ProgressRow, useNow } from "./progress-row";
 import { AccountBadge, Button, Card, Empty, ErrorBox, Notice, Segmented, Skeleton, Switch, Thumb } from "./ui";
 import { useSync } from "./use-sync";
@@ -53,6 +54,7 @@ export function AccountView({ id }: { id: string }) {
   const [filter, setFilter] = useState<Filter>("active");
   const now = useNow();
   const [toggling, setToggling] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   if (error) {
     return <ErrorBox>{error instanceof ApiError && error.status === 404 ? "Аккаунт не найден" : "Не удалось загрузить прогресс"}</ErrorBox>;
@@ -60,6 +62,8 @@ export function AccountView({ id }: { id: string }) {
   if (!data) return <Skeleton rows={4} />;
 
   const { account, items, live, rewards } = data;
+  const snapshotAt = newestTwitchProgress(items);
+  const snapshot = readFreshness(snapshotAt, now, REWARD_VIEW_MAX_AGE_MS);
   const canSync = account.status === "active" || account.status === "error";
   const count = (b: Bucket) => items.filter((i) => bucketOf(i) === b).length;
   const wantedOpen = items.filter((i) => i.wanted && ["progress", "waiting", "link"].includes(bucketOf(i))).length;
@@ -70,33 +74,41 @@ export function AccountView({ id }: { id: string }) {
 
   async function setFarmSelected(farmSelected: boolean) {
     setToggling(true);
+    setActionError(null);
     try {
       await api(`/api/accounts/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ farmSelected }) });
+      try { await mutate(); } catch { setActionError("Настройки сохранены, но данные не обновились. Перезагрузите страницу."); }
+    } catch {
+      setActionError("Не удалось сохранить настройки.");
     } finally {
       setToggling(false);
-      await mutate();
     }
   }
 
   // Optimistic: the star flips at once, the next fetch confirms it.
   async function toggleWanted(item: ProgressItem) {
     const wanted = !item.wanted;
-    await mutate(
-      async (cur) => {
-        await api(`/api/accounts/${id}/wanted`, {
-          method: wanted ? "POST" : "DELETE",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ campaignId: item.campaignId }),
-        });
-        return cur;
-      },
-      {
-        optimisticData: (cur) => (cur ? { ...cur, items: cur.items.map((i) => (i.campaignId === item.campaignId ? { ...i, wanted } : i)) } : cur!),
-        rollbackOnError: true,
-        populateCache: false,
-        revalidate: true,
-      },
-    );
+    setActionError(null);
+    try {
+      await mutate(
+        async (cur) => {
+          await api(`/api/accounts/${id}/wanted`, {
+            method: wanted ? "POST" : "DELETE",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ campaignId: item.campaignId }),
+          });
+          return cur;
+        },
+        {
+          optimisticData: (cur) => (cur ? { ...cur, items: cur.items.map((i) => (i.campaignId === item.campaignId ? { ...i, wanted } : i)) } : cur!),
+          rollbackOnError: true,
+          populateCache: false,
+          revalidate: true,
+        },
+      );
+    } catch {
+      setActionError("Не удалось изменить отметку награды.");
+    }
   }
 
   return (
@@ -104,14 +116,24 @@ export function AccountView({ id }: { id: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-2xl font-semibold">{account.displayName}</h1>
         <AccountBadge status={account.status} />
-        <span className="text-sm text-mut">данные обновлены {timeAgo(account.lastSyncedAt, now)}</span>
+        <span className="text-sm text-mut">
+          {snapshotAt && now ? <>Последний снимок Twitch: <time dateTime={snapshotAt}>{dateTimeText(snapshotAt)}</time></> : "Нет сохранённого снимка прогресса Twitch"}
+        </span>
         {canSync && (
           <Button className="ml-auto" onClick={sync.run} disabled={sync.busy} title="Заново спросить у Twitch прогресс и забрать готовые награды">
             {sync.busy ? "Обновляем…" : "Обновить сейчас"}
           </Button>
         )}
       </div>
+      {actionError && <ErrorBox>{actionError}</ErrorBox>}
       {sync.error && <ErrorBox>{sync.error}</ErrorBox>}
+      {(snapshot === "stale" || account.status === "error") && (
+        <Notice tone="warn" title="Показан сохранённый прогресс">
+          {account.status === "error" ? "Последнее обновление завершилось ошибкой. " : "Снимок может быть устаревшим. "}
+          Готовность не означает, что награда уже получена. Проверьте текущий статус в{" "}
+          <a className="underline" href="https://www.twitch.tv/drops/inventory" target="_blank" rel="noreferrer">инвентаре Twitch</a>.
+        </Notice>
+      )}
       {account.status === "expired" && (
         <Notice tone="warn" title="Доступ к Twitch истёк, данные не обновляются">
           Переподключите аккаунт на странице «Аккаунты»: прогресс сохранится.

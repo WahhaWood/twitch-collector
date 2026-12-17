@@ -19,6 +19,12 @@ export const users = pgTable("users", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const webSessions = pgTable("web_sessions", {
+  digest: text("digest").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (t) => [index("web_sessions_user_id").on(t.userId), index("web_sessions_expires_at").on(t.expiresAt)]);
+
 export const twitchAccounts = pgTable("twitch_accounts", {
   id: serial("id").primaryKey(),
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
@@ -31,6 +37,7 @@ export const twitchAccounts = pgTable("twitch_accounts", {
   status: text("status", { enum: ["pending", "active", "expired", "revoked", "error"] }).notNull().default("pending"),
   lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
   lockedUntil: timestamp("locked_until", { withTimezone: true }),
+  credentialGeneration: integer("credential_generation").notNull().default(0),
   // Watch worker: farm drops on this account; `watching` is refreshed every tick, stale `watchingAt` = worker is down.
   autoWatch: boolean("auto_watch").notNull().default(false),
   // Whether a sync claims finished drops / badges for this account; both on by default.
@@ -102,7 +109,7 @@ export const loginAttempts = pgTable(
     ip: text("ip").notNull(),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("login_attempts_ip_at").on(t.ip, t.at)],
+  (t) => [index("login_attempts_ip_at").on(t.ip, t.at), index("login_attempts_at").on(t.at)],
 );
 
 // One row per observed change of a progress row; `delta` is watched minutes gained since the previous sync.

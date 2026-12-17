@@ -1,9 +1,9 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { users } from "@/db/schema";
+import { users, webSessions } from "@/db/schema";
 import { accountIdParam } from "@/lib/accounts";
-import { apiError, getCurrentUser } from "@/lib/auth";
+import { apiError, apiJson, getCurrentUser, NO_STORE } from "@/lib/auth";
 import { issueToken } from "@/lib/users";
 
 const body = z.object({ reissueToken: z.literal(true).optional(), isAdmin: z.boolean().optional() });
@@ -25,9 +25,13 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/admin/users/[i
     ...(parsed.data.isAdmin !== undefined ? { isAdmin: parsed.data.isAdmin } : {}),
   };
   if (!Object.keys(set).length) return apiError(400, "bad_request", "Nothing to change");
-  const updated = await db().update(users).set(set).where(eq(users.id, id)).returning({ id: users.id });
+  const updated = await db().transaction(async (tx) => {
+    const changed = await tx.update(users).set(set).where(eq(users.id, id)).returning({ id: users.id });
+    if (issued && changed.length) await tx.delete(webSessions).where(eq(webSessions.userId, id));
+    return changed;
+  });
   if (!updated.length) return apiError(404, "not_found", "User not found");
-  return Response.json({ token: issued?.token ?? null });
+  return apiJson({ token: issued?.token ?? null });
 }
 
 // Deletes the user with their Twitch accounts and progress.
@@ -40,5 +44,5 @@ export async function DELETE(_req: Request, ctx: RouteContext<"/api/admin/users/
   if (id === user.id) return apiError(409, "self_delete", "Cannot delete yourself");
   const deleted = await db().delete(users).where(eq(users.id, id)).returning({ id: users.id });
   if (!deleted.length) return apiError(404, "not_found", "User not found");
-  return new Response(null, { status: 204 });
+  return new Response(null, { status: 204, headers: NO_STORE });
 }

@@ -1,9 +1,11 @@
 // Loads one user's rows and turns them into stats / plan via the pure functions in stats.ts.
-import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { campaigns, liveChannels, progress, progressHistory, rewards, skippedCampaigns, syncRuns, twitchAccounts, wantedRewards } from "@/db/schema";
 import {
   byGame,
+  calendarRange,
+  campaignActive,
   dailySeries,
   effectiveStatus,
   onlyWanted,
@@ -19,7 +21,6 @@ import {
 } from "./stats";
 
 const MIN = 60_000;
-const DAY = 24 * 60 * MIN;
 const LIVE_FRESH_MS = 45 * MIN; // a channel seen by an older sync may have gone offline
 
 export async function loadAccounts(userId: number) {
@@ -38,7 +39,7 @@ export async function loadAccounts(userId: number) {
 }
 
 // `openOnly`: skip campaigns that already ended (the worker and the plan never act on them).
-export async function loadItems(accountIds: number[], now = new Date(), openOnly = false): Promise<StatItem[]> {
+export async function loadItems(accountIds: number[], now = new Date(), openOnly = false, excludeFuture = false): Promise<StatItem[]> {
   if (!accountIds.length) return [];
   const rows = await db()
     .select({
@@ -55,17 +56,18 @@ export async function loadItems(accountIds: number[], now = new Date(), openOnly
       minutesWatched: progress.minutesWatched,
       subsCurrent: progress.subsCurrent,
       status: progress.status,
+      startsAt: campaigns.startsAt,
       endsAt: campaigns.endsAt,
       accountConnected: progress.accountConnected,
       accountLinkUrl: campaigns.accountLinkUrl,
     })
     .from(progress)
     .innerJoin(campaigns, eq(campaigns.id, progress.campaignId))
-    .where(and(inArray(progress.accountId, accountIds), openOnly ? or(isNull(campaigns.endsAt), gt(campaigns.endsAt, now)) : undefined));
+    .where(and(inArray(progress.accountId, accountIds), openOnly ? and(excludeFuture ? or(isNull(campaigns.startsAt), lte(campaigns.startsAt, now)) : undefined, or(isNull(campaigns.endsAt), gt(campaigns.endsAt, now))) : undefined));
   return rows.map((r) => ({ ...r, status: effectiveStatus(r.status, r.endsAt, now) }));
 }
 
-async function loadHistory(accountIds: number[], since: Date) {
+async function loadHistory(accountIds: number[], since: Date, until: Date) {
   if (!accountIds.length) return [];
   return db()
     .select({
@@ -76,17 +78,17 @@ async function loadHistory(accountIds: number[], since: Date) {
     })
     .from(progressHistory)
     .innerJoin(campaigns, eq(campaigns.id, progressHistory.campaignId))
-    .where(and(inArray(progressHistory.accountId, accountIds), gt(progressHistory.at, since), gt(progressHistory.delta, 0)));
+    .where(and(inArray(progressHistory.accountId, accountIds), gte(progressHistory.at, since), lte(progressHistory.at, until), gt(progressHistory.delta, 0)));
 }
 
-export async function loadRewards(accountIds: number[], limit?: number) {
+export async function loadRewards(accountIds: number[], limit?: number, offset = 0, range?: { since?: Date; until: Date }) {
   if (!accountIds.length) return [];
   const q = db()
     .select({ accountId: rewards.accountId, name: rewards.name, imageUrl: rewards.imageUrl, awardedAt: rewards.awardedAt })
     .from(rewards)
-    .where(inArray(rewards.accountId, accountIds))
-    .orderBy(desc(rewards.awardedAt));
-  return limit ? q.limit(limit) : q;
+    .where(and(inArray(rewards.accountId, accountIds), range?.since ? gte(rewards.awardedAt, range.since) : undefined, range ? lte(rewards.awardedAt, range.until) : undefined))
+    .orderBy(desc(rewards.awardedAt), desc(rewards.id));
+  return limit ? q.limit(limit).offset(offset) : q;
 }
 
 export async function loadLive(campaignExternalIds: string[], now: Date) {
@@ -112,26 +114,29 @@ export async function loadLive(campaignExternalIds: string[], now: Date) {
 export async function buildStats(userId: number, days: number, tz: string, now = new Date()) {
   const accounts = await loadAccounts(userId);
   const ids = accounts.map((a) => a.id);
-  const since = new Date(now.getTime() - days * DAY);
-  const [items, history, allRewards, runs] = await Promise.all([
+  const { since, until } = calendarRange(days, now, tz);
+  const [items, history, rewardTimes, rewardTotal, recentRewards, runs] = await Promise.all([
     loadItems(ids, now),
-    loadHistory(ids, since),
-    loadRewards(ids),
+    loadHistory(ids, since, until),
+    ids.length ? db().select({ accountId: rewards.accountId, awardedAt: rewards.awardedAt }).from(rewards)
+      .where(and(inArray(rewards.accountId, ids), gte(rewards.awardedAt, since), lte(rewards.awardedAt, until))) : [],
+    ids.length ? db().select({ count: count() }).from(rewards)
+      .where(and(inArray(rewards.accountId, ids), lte(rewards.awardedAt, until))) : [],
+    loadRewards(ids, 12, 0, { until }),
     ids.length
       ? db()
           .select({ status: syncRuns.status, startedAt: syncRuns.startedAt, finishedAt: syncRuns.finishedAt, errorCode: syncRuns.errorCode })
           .from(syncRuns)
-          .where(and(inArray(syncRuns.accountId, ids), gt(syncRuns.startedAt, since)))
+          .where(and(inArray(syncRuns.accountId, ids), gte(syncRuns.startedAt, since), lte(syncRuns.startedAt, until)))
       : [],
   ]);
 
-  const daily = dailySeries(history, allRewards, days, now, tz);
+  const daily = dailySeries(history, rewardTimes, days, now, tz);
   const watchedByAccount = new Map<number, number>();
   for (const w of watchedPerSync(history)) watchedByAccount.set(w.accountId, (watchedByAccount.get(w.accountId) ?? 0) + w.minutes);
-  const rewardsInRange = allRewards.filter((r) => r.awardedAt > since);
 
   const names = new Map(accounts.map((a) => [a.id, a.displayName]));
-  const active = items.filter((i) => !i.endsAt || i.endsAt > now);
+  const active = items.filter((i) => campaignActive(i, now));
   const risks = summarizeCampaigns(active, now)
     .filter((c) => c.started && (c.risk === "impossible" || c.risk === "tight"))
     .sort((a, b) => (a.endsAt?.getTime() ?? Infinity) - (b.endsAt?.getTime() ?? Infinity))
@@ -140,12 +145,14 @@ export async function buildStats(userId: number, days: number, tz: string, now =
   return {
     days,
     tz,
+    generatedAt: now,
+    rangeStart: since,
     totals: {
       ...totals(items, now),
       accounts: accounts.filter((a) => a.status !== "revoked").length,
       watchedMinutes: daily.reduce((s, d) => s + d.minutes, 0),
-      rewardsInRange: rewardsInRange.length,
-      rewardsAllTime: allRewards.length,
+      rewardsInRange: rewardTimes.length,
+      rewardsAllTime: rewardTotal[0]?.count ?? 0,
       streak: streak(daily),
     },
     daily,
@@ -163,12 +170,12 @@ export async function buildStats(userId: number, days: number, tz: string, now =
         ready: t.ready,
         remainingMinutes: t.remainingMinutes,
         watchedMinutes: watchedByAccount.get(a.id) ?? 0,
-        rewards: rewardsInRange.filter((r) => r.accountId === a.id).length,
+        rewards: rewardTimes.filter((r) => r.accountId === a.id).length,
       };
     }),
     risks,
     sync: syncHealth(runs),
-    recentRewards: allRewards.slice(0, 12).map((r) => ({ ...r, accountName: names.get(r.accountId) ?? "" })),
+    recentRewards: recentRewards.map((r) => ({ ...r, accountName: names.get(r.accountId) ?? "" })),
   };
 }
 
@@ -176,17 +183,20 @@ export type Stats = Awaited<ReturnType<typeof buildStats>>;
 
 const PLAN_PER_ACCOUNT = 6;
 
-// Skips of the given accounts; `no_progress` ones past their cooldown are deleted, so the campaign is tried again.
-export async function loadSkipped(accountIds: number[], now = new Date()) {
+// Read-only: a GET must not delete a newly changed explicit user skip.
+export async function loadSkipped(accountIds: number[], now = new Date(), readOnly = false) {
   if (!accountIds.length) return [];
   const rows = await db()
     .select()
     .from(skippedCampaigns)
     .where(inArray(skippedCampaigns.accountId, accountIds))
     .orderBy(asc(skippedCampaigns.createdAt));
-  const expired = rows.filter((r) => !skipActive(r, now));
-  for (const r of expired) {
-    await db().delete(skippedCampaigns).where(and(eq(skippedCampaigns.accountId, r.accountId), eq(skippedCampaigns.campaignKey, r.campaignKey)));
+  if (!readOnly) {
+    for (const r of rows.filter((r) => !skipActive(r, now))) {
+      await db().delete(skippedCampaigns).where(and(eq(skippedCampaigns.accountId, r.accountId),
+        eq(skippedCampaigns.campaignKey, r.campaignKey), eq(skippedCampaigns.reason, "no_progress"),
+        lte(skippedCampaigns.createdAt, r.createdAt)));
+    }
   }
   return rows.filter((r) => skipActive(r, now));
 }
@@ -211,17 +221,20 @@ export async function buildPlan(userId: number, now = new Date()) {
     accounts.map((a) => a.id),
     now,
     true,
+    true,
   );
   const campaignIds = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
   const live = await loadLive(campaignIds, now);
-  const skipped = await loadSkipped(accounts.map((a) => a.id), now);
+  const skipped = await loadSkipped(accounts.map((a) => a.id), now, true);
   const wanted = await loadWanted(accounts.filter((a) => a.farmSelected).map((a) => a.id));
   return {
+    generatedAt: now,
     accounts: accounts.map((a) => {
       const own = skipped.filter((s) => s.accountId === a.id);
       return {
         id: a.id,
         displayName: a.displayName,
+        lastSyncedAt: a.lastSyncedAt,
         farmSelected: a.farmSelected,
         wantedCount: wanted.get(a.id)?.size ?? 0,
         items: limitPlan(
@@ -233,6 +246,7 @@ export async function buildPlan(userId: number, now = new Date()) {
             live,
             now,
             new Set(own.map((s) => s.campaignKey)),
+            true,
           ),
         ),
         skipped: own.map((s) => ({ key: s.campaignKey, campaignName: s.campaignName, reason: s.reason, retryAt: skipRetryAt(s) })),

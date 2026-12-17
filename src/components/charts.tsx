@@ -30,7 +30,8 @@ export function ColumnChart({ data, tone = "violet", height = 160, format = (v: 
   height?: number;
   format?: (v: number) => string;
 }) {
-  const [active, setActive] = useState<number | null>(null);
+  const [selected, setActive] = useState<number | null>(null);
+  const active = selected !== null && data[selected] ? selected : null;
   const max = niceMax(Math.max(0, ...data.map((d) => d.value)));
   const ticks = [max, max / 2, 0];
   const labelAt = new Set([0, Math.floor((data.length - 1) / 2), data.length - 1]);
@@ -59,7 +60,7 @@ export function ColumnChart({ data, tone = "violet", height = 160, format = (v: 
                 onPointerLeave={() => setActive((a) => (a === i ? null : a))}
                 onFocus={() => setActive(i)}
                 onBlur={() => setActive((a) => (a === i ? null : a))}
-                className="flex h-full min-w-0 flex-1 cursor-default items-end justify-center outline-none"
+                className="flex h-full min-w-0 flex-1 cursor-default items-end justify-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-acc"
               >
                 <span
                   className={`block w-full max-w-6 rounded-t ${TONE[tone]} transition-opacity ${active !== null && active !== i ? "opacity-50" : ""}`}

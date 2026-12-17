@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { fetcher } from "@/lib/client";
 
@@ -22,16 +21,34 @@ function Mark() {
 }
 
 export function Header({ section }: { section: Section }) {
-  const router = useRouter();
+  useEffect(() => {
+    // Back/Forward can restore an old authenticated document instead of requesting it.
+    const recheck = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener("pageshow", recheck);
+    return () => window.removeEventListener("pageshow", recheck);
+  }, []);
   const [open, setOpen] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
   const { data } = useSWR<{ user: { name: string; isAdmin: boolean } }>("/api/me", fetcher);
   const links = [...LINKS, ...(data?.user.isAdmin ? [{ href: "/admin" as const, label: "Админ" }] : [])];
   const current = links.find((l) => l.href === section)?.label ?? "Главная";
 
   const logout = async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/");
-    router.refresh();
+    if (leaving) return;
+    setLeaving(true);
+    setLogoutError(false);
+    try {
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+      if (!res.ok) throw new Error("Logout failed");
+      // Cross-document navigation discards the authenticated Next and SWR caches.
+      window.location.replace(new URL("/", window.location.origin).href);
+    } catch {
+      setLogoutError(true);
+      setLeaving(false);
+    }
   };
 
   return (
@@ -51,8 +68,8 @@ export function Header({ section }: { section: Section }) {
           ))}
         </div>
         <span className="ml-auto text-[13px] text-mut">{data?.user.name}</span>
-        <button className="text-[13px] text-mut hover:text-fg" onClick={logout}>
-          Выйти
+        <button className="text-[13px] text-mut hover:text-fg" disabled={leaving} onClick={logout}>
+          {leaving ? "Выходим…" : "Выйти"}
         </button>
       </nav>
       {/* Phone: current section and a menu button. */}
@@ -78,12 +95,13 @@ export function Header({ section }: { section: Section }) {
                 {l.label}
               </Link>
             ))}
-            <button className="py-2.5 text-left text-[15px] text-mut" onClick={logout}>
-              Выйти{data?.user.name ? ` (${data.user.name})` : ""}
+            <button className="py-2.5 text-left text-[15px] text-mut" disabled={leaving} onClick={logout}>
+              {leaving ? "Выходим…" : `Выйти${data?.user.name ? ` (${data.user.name})` : ""}`}
             </button>
           </nav>
         )}
       </div>
+      {logoutError && <p role="alert" className="mx-auto max-w-7xl px-4 pb-2 text-sm text-bad sm:px-10">Не удалось выйти. Попробуйте ещё раз.</p>}
     </header>
   );
 }

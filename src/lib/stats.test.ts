@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   byGame,
+  calendarRange,
+  campaignActive,
   dailySeries,
   dayKey,
   effectiveStatus,
@@ -49,6 +51,24 @@ describe("time buckets", () => {
     const late = new Date("2026-10-30T22:30:00Z");
     expect(dayKey(late, "UTC")).toBe("2026-10-30");
     expect(dayKey(late, "Europe/Moscow")).toBe("2026-10-31");
+  });
+
+  it("uses civil days for both DST transitions and the exact lower query boundary", () => {
+    const zone = "America/New_York";
+    const spring = new Date("2026-03-09T04:30:00Z");
+    const autumn = new Date("2026-11-02T05:30:00Z");
+    expect(dailySeries([], [], 3, spring, zone).map((p) => p.day)).toEqual(["2026-03-07", "2026-03-08", "2026-03-09"]);
+    expect(dailySeries([], [], 3, autumn, zone).map((p) => p.day)).toEqual(["2026-10-31", "2026-11-01", "2026-11-02"]);
+    expect(calendarRange(2, spring, zone).since.toISOString()).toBe("2026-03-08T05:00:00.000Z");
+    expect(calendarRange(2, autumn, zone).since.toISOString()).toBe("2026-11-01T04:00:00.000Z");
+  });
+
+  it("treats campaign bounds as start-inclusive and end-exclusive", () => {
+    expect(campaignActive(item({ startsAt: now }), now)).toBe(true);
+    expect(campaignActive(item({ endsAt: now }), now)).toBe(false);
+    const future = item({ startsAt: h(1), status: "in_progress", minutesWatched: 60 });
+    expect(plan([future], [], now, new Set(), true)).toEqual([]);
+    expect(totals([future], now)).toMatchObject({ activeCampaigns: 0, ready: 0 });
   });
 
   it("falls back to UTC for bad zones", () => {
