@@ -14,7 +14,7 @@ describe("ownedAccount", () => {
 describe("accountIdParam", () => {
   it("accepts positive integers only", async () => {
     expect(await accountIdParam(Promise.resolve({ id: "12" }))).toBe(12);
-    for (const id of ["0", "-1", "1.5", "abc", ""]) expect(await accountIdParam(Promise.resolve({ id }))).toBeNull();
+    for (const id of ["0", "-1", "1.5", "abc", "", "1e3", "0x10", "2147483648", "99999999999"]) expect(await accountIdParam(Promise.resolve({ id }))).toBeNull();
   });
 });
 

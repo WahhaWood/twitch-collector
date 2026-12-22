@@ -160,4 +160,19 @@ describe("authenticated requests and logout", () => {
     expect(deletion.params).toEqual([11]);
     expect(returning.mock.invocationCallOrder[0]).toBeLessThan(f.deleteWhere.mock.invocationCallOrder[0]);
   });
+
+  it("keeps the admin's own session when they reissue their own token", async () => {
+    f.transaction.mockImplementation(async (run) => run({
+      update: () => ({ set: () => ({ where: () => ({ returning: async () => [{ id: 7 }] }) }) }),
+      delete: f.remove,
+    }));
+    const result = await patchUser(new Request("https://fixture.invalid/api/admin/users/7", {
+      method: "PATCH",
+      body: JSON.stringify({ reissueToken: true }),
+    }), { params: Promise.resolve({ id: "7" }) });
+    expect(result.status).toBe(200);
+    const deletion = dialect.sqlToQuery(f.deleteWhere.mock.calls[0][0]);
+    expect(deletion.sql).toContain('"web_sessions"."digest" <> ');
+    expect(deletion.params).toEqual([7, session.digest]);
+  });
 });

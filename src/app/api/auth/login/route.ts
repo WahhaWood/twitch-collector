@@ -3,9 +3,10 @@ import { cookies } from "next/headers";
 import { z } from "zod";
 import { db } from "@/db";
 import { loginAttempts, users, webSessions } from "@/db/schema";
-import { apiError, apiJson, isSameOriginRequest } from "@/lib/auth";
+import { apiError, apiJson } from "@/lib/auth";
 import { hashToken } from "@/lib/crypto";
 import { env } from "@/lib/env";
+import { isSameOriginRequest } from "@/lib/origin";
 import { createSession, SESSION_COOKIE, SESSION_TTL_MS, sessionDigest } from "@/lib/session";
 import { loginThrottleKey } from "@/lib/users";
 

@@ -5,7 +5,7 @@ import { twitchAccounts, users } from "@/db/schema";
 import { apiError, apiJson, getCurrentUser } from "@/lib/auth";
 import { issueToken, lockUserName } from "@/lib/users";
 
-const body = z.object({ name: z.string().trim().min(1).max(60), isAdmin: z.boolean().optional() });
+const body = z.object({ name: z.string().trim().min(1).max(60).refine((v) => !v.includes("\0")), isAdmin: z.boolean().optional() });
 
 export async function GET() {
   const user = await getCurrentUser();

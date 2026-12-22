@@ -59,6 +59,9 @@ try {
         const [streak] = await sql`select points, streak_count from streak_channels`;
         assert.deepEqual([streak.points, streak.streak_count], [true, 3]);
       }
+      const exposed = await sql<{ relname: string }[]>`select relname from pg_class
+        where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity`;
+      assert.deepEqual(exposed.map((t) => t.relname), []);
       console.log(i === 0 ? "Fresh database: OK" : "Upgrade and preserved progress: OK");
     } finally {
       await sql.end({ timeout: 5 });

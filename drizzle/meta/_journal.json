@@ -127,6 +127,13 @@
       "when": 1797475480543,
       "tag": "0017_compatible_sessions_and_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797932720206,
+      "tag": "0018_rls_and_indexes",
+      "breakpoints": true
     }
   ]
 }

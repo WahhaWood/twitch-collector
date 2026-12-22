@@ -1,9 +1,9 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { users, webSessions } from "@/db/schema";
 import { accountIdParam } from "@/lib/accounts";
-import { apiError, apiJson, getCurrentUser, NO_STORE } from "@/lib/auth";
+import { apiError, apiJson, currentSessionDigest, getCurrentUser, NO_STORE } from "@/lib/auth";
 import { issueToken } from "@/lib/users";
 
 const body = z.object({ reissueToken: z.literal(true).optional(), isAdmin: z.boolean().optional() });
@@ -25,9 +25,11 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/admin/users/[i
     ...(parsed.data.isAdmin !== undefined ? { isAdmin: parsed.data.isAdmin } : {}),
   };
   if (!Object.keys(set).length) return apiError(400, "bad_request", "Nothing to change");
+  // Reissuing your own token keeps this one session: without it the page reloads before the new token can be read.
+  const keep = id === user.id ? await currentSessionDigest() : null;
   const updated = await db().transaction(async (tx) => {
     const changed = await tx.update(users).set(set).where(eq(users.id, id)).returning({ id: users.id });
-    if (issued && changed.length) await tx.delete(webSessions).where(eq(webSessions.userId, id));
+    if (issued && changed.length) await tx.delete(webSessions).where(and(eq(webSessions.userId, id), keep ? ne(webSessions.digest, keep) : undefined));
     return changed;
   });
   if (!updated.length) return apiError(404, "not_found", "User not found");

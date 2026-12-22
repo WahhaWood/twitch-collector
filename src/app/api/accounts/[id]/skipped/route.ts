@@ -5,8 +5,9 @@ import { campaigns, progress, skippedCampaigns, twitchAccounts } from "@/db/sche
 import { accountIdParam, ownedAccount } from "@/lib/accounts";
 import { apiError, getCurrentUser } from "@/lib/auth";
 
-const body = z.object({ key: z.string().min(1).max(300), name: z.string().min(1).max(300) });
-const keyOnly = z.object({ key: z.string().min(1).max(300) });
+const key = z.string().min(1).max(300).refine((v) => !v.includes("\0")); // Postgres text cannot hold NUL
+const body = z.object({ key, name: z.string().min(1).max(300) });
+const keyOnly = z.object({ key });
 
 async function owned(ctx: RouteContext<"/api/accounts/[id]/skipped">) {
   const user = await getCurrentUser();

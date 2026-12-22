@@ -9,9 +9,12 @@ export function ownedAccount(userId: number, accountId: number) {
   return and(eq(twitchAccounts.id, accountId), eq(twitchAccounts.userId, userId));
 }
 
+export const MAX_ID = 2_147_483_647; // Postgres integer: a larger value is a failed query, not "not found"
+
 export async function accountIdParam(params: Promise<{ id: string }>): Promise<number | null> {
-  const id = Number((await params).id);
-  return Number.isInteger(id) && id > 0 ? id : null;
+  const { id } = await params;
+  if (!/^[1-9]\d{0,9}$/.test(id)) return null;
+  return Number(id) <= MAX_ID ? Number(id) : null;
 }
 
 export function isCronAuthorized(header: string | null, secret: string): boolean {

@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { streakChannels, twitchAccounts } from "@/db/schema";
-import { ownedAccount } from "@/lib/accounts";
+import { MAX_ID, ownedAccount } from "@/lib/accounts";
 import { apiError, getCurrentUser } from "@/lib/auth";
 import { withFreshToken } from "@/lib/sync";
 import { TwitchError } from "@/lib/twitch";
@@ -44,7 +44,7 @@ export async function GET() {
   return Response.json({ goalSeconds: STREAK_GOAL_SECONDS, accounts, channels });
 }
 
-const body = z.object({ accountId: z.number().int().positive(), login: z.string().trim().toLowerCase().regex(LOGIN_RE) });
+const body = z.object({ accountId: z.number().int().positive().max(MAX_ID), login: z.string().trim().toLowerCase().regex(LOGIN_RE) });
 
 export async function POST(req: Request) {
   const user = await getCurrentUser();

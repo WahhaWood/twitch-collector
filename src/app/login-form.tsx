@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { errorText } from "@/lib/format";
 
 export function LoginForm() {
   const [token, setToken] = useState("");
@@ -19,7 +20,7 @@ export function LoginForm() {
         body: JSON.stringify({ token }),
       });
       if (!res.ok) {
-        setError((await res.json().catch(() => null))?.error?.message ?? "Ошибка входа");
+        setError(errorText((await res.json().catch(() => null))?.error?.code, "Ошибка входа"));
       } else {
         // A new document discards caches and UI state from any previous session.
         window.location.reload();

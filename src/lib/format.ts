@@ -37,6 +37,9 @@ const ERROR_TEXT: Record<string, string> = {
   self_demote: "Нельзя снять права администратора с себя",
   self_delete: "Нельзя удалить самого себя",
   forbidden: "Только для администратора",
+  invalid_token: "Неверный токен",
+  too_many_attempts: "Слишком много попыток, попробуйте через 15 минут",
+  wrong_origin: "Запрос отклонён, обновите страницу",
 };
 
 export function errorText(code: string, fallback = "Что-то пошло не так"): string {

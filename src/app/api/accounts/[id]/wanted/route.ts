@@ -2,10 +2,10 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { progress, twitchAccounts, wantedRewards } from "@/db/schema";
-import { accountIdParam, ownedAccount } from "@/lib/accounts";
+import { accountIdParam, MAX_ID, ownedAccount } from "@/lib/accounts";
 import { apiError, getCurrentUser } from "@/lib/auth";
 
-const body = z.object({ campaignId: z.number().int().positive().max(2_147_483_647) });
+const body = z.object({ campaignId: z.number().int().positive().max(MAX_ID) });
 
 async function owned(req: Request, ctx: RouteContext<"/api/accounts/[id]/wanted">) {
   const user = await getCurrentUser();
