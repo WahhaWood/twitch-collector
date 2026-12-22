@@ -1,4 +1,5 @@
 // Pure statistics and watch planning over stored progress. No DB access here, so everything is unit-testable.
+import { isWatchBadge } from "./catalog-filters";
 import { earned, type ProgressStatus } from "./drops";
 
 export type StatItem = {
@@ -223,9 +224,17 @@ export function skipRetryAt(s: { reason: "user" | "no_progress"; createdAt: Date
   return s.reason === "no_progress" ? new Date(s.createdAt.getTime() + NO_PROGRESS_COOLDOWN_MS) : null;
 }
 
-// "Farm only selected": keeps the rewards the user marked, so the plan and the worker see nothing else.
-// `wanted` null = the mode is off and every reward counts.
-export function onlyWanted<T extends Pick<StatItem, "campaignId">>(items: T[], wanted: ReadonlySet<number> | null): T[] {
+// What an account farms: the rewards the user marked, badges earned by watching, or everything (null).
+export type FarmFilter = ReadonlySet<number> | "watch-badges" | null;
+
+export function farmFilter(a: { farmSelected: boolean; farmWatchBadges: boolean }, marked: ReadonlySet<number> | undefined): FarmFilter {
+  if (a.farmWatchBadges) return "watch-badges";
+  return a.farmSelected ? (marked ?? new Set()) : null;
+}
+
+// Narrows what the plan and the worker see to the account's farm filter.
+export function onlyWanted<T extends Pick<StatItem, "campaignId" | "kind" | "requiredMinutes" | "requiredSubs">>(items: T[], wanted: FarmFilter): T[] {
+  if (wanted === "watch-badges") return items.filter(isWatchBadge);
   return wanted ? items.filter((i) => wanted.has(i.campaignId)) : items;
 }
 

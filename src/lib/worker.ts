@@ -18,7 +18,7 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "@/db";
 import { skippedCampaigns, streakChannels, twitchAccounts, type WatchTarget, type WorkerStatus } from "@/db/schema";
 import { loadItems, loadLive, loadSkipped, loadWanted } from "./stats-data";
-import { campaignKey, onlyWanted, plan, type StatItem, watchableIds } from "./stats";
+import { campaignKey, type FarmFilter, farmFilter, onlyWanted, plan, type StatItem, watchableIds } from "./stats";
 import { env } from "./env";
 import { errorCode, errorLog, publicLog } from "./errors";
 import { notify } from "./notify";
@@ -250,7 +250,7 @@ export async function tick(now = Date.now()) {
   const { accounts, streaks, wanted } = await loadAccounts(now);
 
   await Promise.allSettled(
-    accounts.map((a) => tickAccount(a, streaks.filter((s) => s.accountId === a.id), a.farmSelected ? (wanted.get(a.id) ?? new Set()) : null, now)),
+    accounts.map((a) => tickAccount(a, streaks.filter((s) => s.accountId === a.id), farmFilter(a, wanted.get(a.id)), now)),
   );
   // Accounts that left the list (disconnected, expired) stop being watched.
   for (const id of [...states.keys()]) {
@@ -260,8 +260,8 @@ export async function tick(now = Date.now()) {
   }
 }
 
-// `wanted`: rewards marked to farm while "only selected" is on; null = farm everything.
-async function tickAccount(a: Account, mine: Streak[], wanted: ReadonlySet<number> | null, now: number) {
+// `wanted`: what the account farms, see FarmFilter.
+async function tickAccount(a: Account, mine: Streak[], wanted: FarmFilter, now: number) {
   const state = states.get(a.id) ?? newState();
   states.set(a.id, state);
   if (!a.autoWatch && !mine.length) {
@@ -351,7 +351,7 @@ async function progressRows(a: Account, state: State, now: number): Promise<Stat
   return state.items.rows;
 }
 
-async function prepare(a: Account, streaks: Streak[], wanted: ReadonlySet<number> | null, state: State, now: number) {
+async function prepare(a: Account, streaks: Streak[], wanted: FarmFilter, state: State, now: number) {
   if (syncDue(a, state, now)) {
     const first = a.autoWatch && !state.syncedAt;
     const sync = startSync(a, state, now);
@@ -444,7 +444,7 @@ async function saveStreaks(streaks: Streak[], channels: Map<string, Channel | nu
 }
 
 // Refreshes live state of streak channels, picks targets and opens playlists for the new ones.
-async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number> | null, state: State, now: number) {
+async function replan(a: Account, streaks: Streak[], marked: FarmFilter, state: State, now: number) {
   state.plannedAt = now;
   await withFreshToken(a, async (token) => {
     const channels = await fetchChannels(token, streaks.map((s) => s.login));

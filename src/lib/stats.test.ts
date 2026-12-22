@@ -6,6 +6,7 @@ import {
   dailySeries,
   dayKey,
   effectiveStatus,
+  farmFilter,
   NO_PROGRESS_COOLDOWN_MS,
   onlyWanted,
   plan,
@@ -180,6 +181,26 @@ describe("onlyWanted", () => {
     expect(plan(onlyWanted(items, new Set()), [], now)).toEqual([]);
     const done = [...items.slice(1), item({ campaignExternalId: "a", campaignId: 1, requiredMinutes: 30, status: "claimed", minutesWatched: 30 })];
     expect(plan(onlyWanted(done, new Set([1])), [], now)).toEqual([]);
+  });
+});
+
+describe("watch badges only", () => {
+  const items = [
+    item({ campaignExternalId: "a", campaignId: 1, requiredMinutes: 30 }),
+    item({ campaignExternalId: "b", campaignId: 2, kind: "badge", requiredMinutes: 60 }),
+    item({ campaignExternalId: "c", campaignId: 3, kind: "badge", requiredMinutes: 0, requiredSubs: 1 }),
+    item({ campaignExternalId: "d", campaignId: 4, kind: "badge", requiredMinutes: 60, requiredSubs: 1 }),
+  ];
+
+  it("keeps only badges that watch time alone earns", () => {
+    expect(onlyWanted(items, "watch-badges").map((i) => i.campaignId)).toEqual([2]);
+  });
+
+  it("is chosen by the account switches", () => {
+    const off = { farmSelected: false, farmWatchBadges: false };
+    expect(farmFilter(off, new Set([1]))).toBeNull();
+    expect(farmFilter({ ...off, farmSelected: true }, undefined)).toEqual(new Set());
+    expect(farmFilter({ ...off, farmWatchBadges: true }, new Set([1]))).toBe("watch-badges");
   });
 });
 

@@ -21,6 +21,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/accounts/[id]/pr
       status: twitchAccounts.status,
       lastSyncedAt: twitchAccounts.lastSyncedAt,
       farmSelected: twitchAccounts.farmSelected,
+      farmWatchBadges: twitchAccounts.farmWatchBadges,
     })
     .from(twitchAccounts)
     .where(ownedAccount(user.id, id));

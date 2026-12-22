@@ -27,9 +27,9 @@ export async function DELETE(_req: Request, ctx: RouteContext<"/api/accounts/[id
 }
 
 const patch = z
-  .object({ autoWatch: z.boolean(), autoClaimDrops: z.boolean(), autoClaimBadges: z.boolean(), autoClaimPoints: z.boolean(), farmSelected: z.boolean() })
+  .object({ autoWatch: z.boolean(), autoClaimDrops: z.boolean(), autoClaimBadges: z.boolean(), autoClaimPoints: z.boolean(), farmSelected: z.boolean(), farmWatchBadges: z.boolean() })
   .partial()
-  .refine((v) => Object.keys(v).length > 0);
+  .refine((v) => Object.keys(v).length > 0 && !(v.farmSelected && v.farmWatchBadges));
 
 // Account switches: the watch worker, what it farms and what gets claimed automatically.
 export async function PATCH(req: Request, ctx: RouteContext<"/api/accounts/[id]">) {
@@ -41,9 +41,10 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/accounts/[id]"
   if (!parsed.success) return apiError(400, "bad_request", "Invalid body");
   const updated = await db()
     .update(twitchAccounts)
-    .set(parsed.data)
+    // The two farm modes exclude each other: turning one on turns the other off.
+    .set({ ...parsed.data, ...(parsed.data.farmSelected && { farmWatchBadges: false }), ...(parsed.data.farmWatchBadges && { farmSelected: false }) })
     .where(ownedAccount(user.id, id))
-    .returning({ id: twitchAccounts.id, autoWatch: twitchAccounts.autoWatch, autoClaimDrops: twitchAccounts.autoClaimDrops, autoClaimBadges: twitchAccounts.autoClaimBadges, autoClaimPoints: twitchAccounts.autoClaimPoints, farmSelected: twitchAccounts.farmSelected });
+    .returning({ id: twitchAccounts.id, autoWatch: twitchAccounts.autoWatch, autoClaimDrops: twitchAccounts.autoClaimDrops, autoClaimBadges: twitchAccounts.autoClaimBadges, autoClaimPoints: twitchAccounts.autoClaimPoints, farmSelected: twitchAccounts.farmSelected, farmWatchBadges: twitchAccounts.farmWatchBadges });
   if (!updated.length) return apiError(404, "not_found", "Account not found");
   return Response.json(updated[0]);
 }

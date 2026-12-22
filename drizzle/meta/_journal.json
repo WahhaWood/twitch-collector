@@ -134,6 +134,13 @@
       "when": 1797932720206,
       "tag": "0018_rls_and_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797944069532,
+      "tag": "0019_farm_watch_badges",
+      "breakpoints": true
     }
   ]
 }

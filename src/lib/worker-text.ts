@@ -13,7 +13,7 @@ const DROPS_OFF = "Дропсы не смотрит: автопросмотр д
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
-export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watchingAt" | "workerStatus"> & Partial<Pick<Account, "farmSelected">>, now: number, hasStreaks = false): WorkerLine {
+export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watchingAt" | "workerStatus"> & Partial<Pick<Account, "farmSelected" | "farmWatchBadges">>, now: number, hasStreaks = false): WorkerLine {
   const up = workerUp(a, now);
   if (!a.autoWatch && !hasStreaks) return { tone: "off", title: "Автопросмотр выключен", detail: "Награды копятся только если вы сами смотрите стримы." };
   if (!up) {
@@ -42,7 +42,9 @@ export function workerLine(a: Pick<Account, "autoWatch" | "watching" | "watching
       return {
         tone: "idle",
         title: "Воркер работает, смотреть пока нечего",
-        detail: a.farmSelected
+        detail: a.farmWatchBadges
+          ? "Включено «только значки за просмотр»: таких значков сейчас нечего набирать (нет кампаний, всё получено, пропущено или не успеть)."
+          : a.farmSelected
           ? "Включено «только отмеченные»: среди отмеченных наград нечего набирать (не отмечено, уже получено, пропущено или не успеть). Отметьте награды на странице аккаунта."
           : "Нет кампаний, которые имеет смысл смотреть (всё получено, пропущено или не успеть).",
       };

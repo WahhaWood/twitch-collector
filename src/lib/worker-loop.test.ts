@@ -67,7 +67,7 @@ const channel = (login: string) => ({
 });
 const T0 = Date.parse("2026-12-22T12:00:00Z");
 const account = (over = {}) => ({
-  id: 1, login: "private_login", twitchUserId: "5", autoWatch: true, autoClaimPoints: false, farmSelected: false,
+  id: 1, login: "private_login", twitchUserId: "5", autoWatch: true, autoClaimPoints: false, farmSelected: false, farmWatchBadges: false,
   credentialGeneration: 3, lastSyncedAt: null, watching: null, workerStatus: null, ...over,
 });
 const drop = (minutesWatched: number): StatItem => ({

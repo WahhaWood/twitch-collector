@@ -75,7 +75,7 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
   const canSync = account.status === "active" || account.status === "error";
   const line = workerLine(account, now, hasStreaks);
 
-  async function setFlag(flag: Partial<Pick<Account, "autoWatch" | "autoClaimDrops" | "autoClaimBadges" | "autoClaimPoints" | "farmSelected">>) {
+  async function setFlag(flag: Partial<Pick<Account, "autoWatch" | "autoClaimDrops" | "autoClaimBadges" | "autoClaimPoints" | "farmSelected" | "farmWatchBadges">>) {
     setToggling(true);
     setActionError(null);
     try {
@@ -160,6 +160,15 @@ function AccountCard({ account, now, counts, hasStreaks, onChange }: {
                   странице наград
                 </Link>
                 , и не тратит время на остальные кампании.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-start gap-3">
+            <Switch checked={account.farmWatchBadges} busy={toggling} onChange={(farmWatchBadges) => setFlag({ farmWatchBadges })} label={`Только значки за просмотр для ${account.displayName}`} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium">Только значки за просмотр</div>
+              <p className="text-xs text-mut">
+                Воркер смотрит только кампании, где значок дают за минуты просмотра, без подписки. Дропсы и отмеченные награды при этом не фармятся.
               </p>
             </div>
           </div>

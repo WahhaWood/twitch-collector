@@ -8,6 +8,7 @@ import {
   campaignActive,
   dailySeries,
   effectiveStatus,
+  farmFilter,
   onlyWanted,
   plan,
   skipActive,
@@ -33,6 +34,7 @@ export async function loadAccounts(userId: number) {
       status: twitchAccounts.status,
       lastSyncedAt: twitchAccounts.lastSyncedAt,
       farmSelected: twitchAccounts.farmSelected,
+      farmWatchBadges: twitchAccounts.farmWatchBadges,
     })
     .from(twitchAccounts)
     .where(eq(twitchAccounts.userId, userId))
@@ -257,12 +259,13 @@ export async function buildPlan(userId: number, now = new Date()) {
         displayName: a.displayName,
         lastSyncedAt: a.lastSyncedAt,
         farmSelected: a.farmSelected,
+        farmWatchBadges: a.farmWatchBadges,
         wantedCount: wanted.get(a.id)?.size ?? 0,
         items: limitPlan(
           plan(
             onlyWanted(
               items.filter((i) => i.accountId === a.id),
-              a.farmSelected ? (wanted.get(a.id) ?? new Set()) : null,
+              farmFilter(a, wanted.get(a.id)),
             ),
             live,
             now,

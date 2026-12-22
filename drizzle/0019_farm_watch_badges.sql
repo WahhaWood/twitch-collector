@@ -1,0 +1,1 @@
+ALTER TABLE "twitch_accounts" ADD COLUMN "farm_watch_badges" boolean DEFAULT false NOT NULL;

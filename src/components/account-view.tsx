@@ -73,11 +73,11 @@ export function AccountView({ id }: { id: string }) {
     .map((x) => ({ ...x, list: sortProgress(shown.filter((i) => bucketOf(i) === x.bucket)) }))
     .filter((x) => x.list.length);
 
-  async function setFarmSelected(farmSelected: boolean) {
+  async function setFarmMode(mode: { farmSelected: boolean } | { farmWatchBadges: boolean }) {
     setToggling(true);
     setActionError(null);
     try {
-      await api(`/api/accounts/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ farmSelected }) });
+      await api(`/api/accounts/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(mode) });
       try { await mutate(); } catch { setActionError("Настройки сохранены, но данные не обновились. Перезагрузите страницу."); }
     } catch {
       setActionError("Не удалось сохранить настройки.");
@@ -143,7 +143,7 @@ export function AccountView({ id }: { id: string }) {
 
       {canSync && (
         <Card className="flex items-start gap-3">
-          <Switch checked={account.farmSelected} busy={toggling} onChange={setFarmSelected} label={`Фармить только отмеченные награды для ${account.displayName}`} />
+          <Switch checked={account.farmSelected} busy={toggling} onChange={(farmSelected) => setFarmMode({ farmSelected })} label={`Фармить только отмеченные награды для ${account.displayName}`} />
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium">Фармить только отмеченные ★</div>
             <p className="text-xs text-mut">
@@ -151,7 +151,20 @@ export function AccountView({ id }: { id: string }) {
                 ? wantedOpen
                   ? `Воркер смотрит только кампании отмеченных наград (ещё не получено: ${wantedOpen}) и останавливается, когда они набраны. Остальное готовое всё равно забирается.`
                   : "Включено, но отмеченных наград, которые ещё можно получить, нет — воркер дропсы не смотрит. Отметьте звёздочкой нужные дропсы и значки ниже."
-                : "Выключено: воркер фармит все кампании. Отметьте звёздочкой нужные дропсы и значки и включите, чтобы фармить только их."}
+                : account.farmWatchBadges
+                  ? "Выключено: сейчас фармятся только значки за просмотр. Включите, чтобы вместо них фармить отмеченные."
+                  : "Выключено: воркер фармит все кампании. Отметьте звёздочкой нужные дропсы и значки и включите, чтобы фармить только их."}
+            </p>
+          </div>
+        </Card>
+      )}
+      {canSync && (
+        <Card className="flex items-start gap-3">
+          <Switch checked={account.farmWatchBadges} busy={toggling} onChange={(farmWatchBadges) => setFarmMode({ farmWatchBadges })} label={`Фармить только значки за просмотр для ${account.displayName}`} />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-medium">Только значки за просмотр</div>
+            <p className="text-xs text-mut">
+              Воркер смотрит только кампании, где значок дают за минуты просмотра, без подписки. Дропсы и отмеченные награды при этом не фармятся.
             </p>
           </div>
         </Card>

@@ -23,6 +23,11 @@ describe("workerLine", () => {
     expect(workerLine({ ...base, workerStatus: status }, now).detail).not.toContain("отмеченные");
   });
 
+  it("names the badges-only mode when there is nothing to watch", () => {
+    const status = { state: "idle" as const, reason: "no_campaigns" as const };
+    expect(workerLine({ ...base, workerStatus: status, farmWatchBadges: true }, now).detail).toContain("значки за просмотр");
+  });
+
   it("lists what is being watched", () => {
     const l = workerLine({ ...base, watching: [{ kind: "drop", login: "a", displayName: "A" }, { kind: "streak", login: "b", displayName: "B" }] }, now);
     expect(l).toMatchObject({ tone: "ok", title: "Смотрит: A (дропсы), B (серия просмотра)" });

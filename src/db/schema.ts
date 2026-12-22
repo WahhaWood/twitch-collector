@@ -49,6 +49,8 @@ export const twitchAccounts = pgTable("twitch_accounts", {
   autoClaimPoints: boolean("auto_claim_points").notNull().default(true),
   // Worker farms only the rewards marked in wanted_rewards instead of every campaign.
   farmSelected: boolean("farm_selected").notNull().default(false),
+  // Worker farms only badges earned by watch time. Exclusive with farmSelected (the PATCH route keeps it so).
+  farmWatchBadges: boolean("farm_watch_badges").notNull().default(false),
   watching: jsonb("watching").$type<WatchTarget[]>(),
   watchingAt: timestamp("watching_at", { withTimezone: true }),
   workerStatus: jsonb("worker_status").$type<WorkerStatus>(),
