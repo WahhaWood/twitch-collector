@@ -72,7 +72,7 @@ export function effectiveStatus(status: ProgressStatus, endsAt: Date | null, now
   return "expired";
 }
 
-const isOpen = (i: StatItem) => i.status === "in_progress" || i.status === "not_started" || i.status === "unknown";
+const isOpen = (i: Pick<StatItem, "status">) => i.status === "in_progress" || i.status === "not_started" || i.status === "unknown";
 
 // "YYYY-MM-DD" in the viewer's time zone, so days split at their midnight, not UTC.
 export function dayKey(d: Date, tz: string): string {
@@ -229,6 +229,13 @@ export function onlyWanted<T extends Pick<StatItem, "campaignId">>(items: T[], w
   return wanted ? items.filter((i) => wanted.has(i.campaignId)) : items;
 }
 
+// Twitch campaigns that watching can still move: only their live channels are worth loading.
+export function watchableIds(items: Pick<StatItem, "campaignExternalId" | "requiredMinutes" | "status" | "accountConnected">[]): string[] {
+  const ids = new Set<string>();
+  for (const i of items) if (i.campaignExternalId && i.requiredMinutes && isOpen(i) && i.accountConnected !== false) ids.add(i.campaignExternalId);
+  return [...ids];
+}
+
 // What to do now, per account: claim finished drops, watch the most urgent feasible campaign, then link game accounts
 // (a campaign without a linked account awards nothing, so it is not worth watching until linked).
 // `live` should hold recently seen channels only; stale ones may be offline. `skipped` holds campaign keys the user hid.
@@ -291,8 +298,13 @@ export type SyncHealth = { runs: number; ok: number; failed: number; okRate: num
 // Connect/disconnect events are logged in sync_runs too; they are not syncs.
 const EVENT_CODES = new Set(["account_connected", "account_revoked"]);
 
-export function syncHealth(runs: SyncRunRow[]): SyncHealth {
-  const real = runs.filter((r) => !(r.errorCode && EVENT_CODES.has(r.errorCode)) && r.finishedAt);
+// A run that never finished was killed with its process (Vercel time limit); recent ones may still be going.
+const ABANDONED_MS = 10 * MIN;
+
+export function syncHealth(runs: SyncRunRow[], now: Date): SyncHealth {
+  const real = runs
+    .filter((r) => !(r.errorCode && EVENT_CODES.has(r.errorCode)) && (r.finishedAt || now.getTime() - r.startedAt.getTime() > ABANDONED_MS))
+    .map((r) => (r.finishedAt ? r : { ...r, status: "failed" as const, errorCode: "timeout" }));
   const ok = real.filter((r) => r.status === "ok");
   const failed = real.filter((r) => r.status === "failed");
   const durations = ok.map((r) => (r.finishedAt!.getTime() - r.startedAt.getTime()) / 1000);

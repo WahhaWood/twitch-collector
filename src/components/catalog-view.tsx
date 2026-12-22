@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import useSWR from "swr";
-import { type CatalogItem, fetcher, POLL_MS } from "@/lib/client";
-import { isWatchBadge } from "@/lib/catalog-filters";
+import { type CatalogItem, fetcher } from "@/lib/client";
+import { catalogPeriod, isWatchBadge } from "@/lib/catalog-filters";
 import { dateTimeText, SUB_HINT, timeLeft } from "@/lib/format";
 import { useNow } from "./progress-row";
 import { Card, Empty, ErrorBox, KindBadge, Skeleton, Thumb } from "./ui";
@@ -21,6 +21,7 @@ const WITHIN: { value: number; label: string }[] = [
   { value: 3, label: "За 3 дня" },
   { value: 7, label: "За 7 дней" },
 ];
+const CATALOG_POLL_MS = 5 * 60_000; // the server caches the catalog for as long
 const SELECT =
   "rounded-lg border border-line bg-sf px-3 py-2 text-sm";
 
@@ -31,17 +32,17 @@ export function CatalogView() {
   const [period, setPeriod] = useState<"all" | "active" | "upcoming">("all");
   const [query, setQuery] = useState("");
   const now = useNow();
-  const { data, error } = useSWR<{ items: CatalogItem[]; active: CatalogItem[]; upcoming: CatalogItem[] }>(
+  const { data, error } = useSWR<{ items: CatalogItem[]; generatedAt: string }>(
     kind === "all" || kind === "watch-badge" ? "/api/campaigns" : `/api/campaigns?kind=${kind}`,
     fetcher,
-    { refreshInterval: POLL_MS, keepPreviousData: true },
+    { refreshInterval: CATALOG_POLL_MS, keepPreviousData: true },
   );
 
-  if (error) return <ErrorBox>Не удалось загрузить каталог</ErrorBox>;
+  if (error && !data) return <ErrorBox>Не удалось загрузить каталог</ErrorBox>;
 
-  const periodItems = (period === "all" ? data?.items : data?.[period]) ?? [];
+  const generatedAt = data ? Date.parse(data.generatedAt) : 0;
+  const periodItems = (data?.items ?? []).filter((item) => period === "all" || catalogPeriod(item, generatedAt) === period);
   const items = kind === "watch-badge" ? periodItems.filter(isWatchBadge) : periodItems;
-  const upcomingIds = new Set(data?.upcoming?.map((item) => item.id));
   const games = [...new Set(items.map((i) => i.gameName).filter((g): g is string => !!g))].sort((a, b) => a.localeCompare(b));
   const q = query.trim().toLowerCase();
   const shown = items.filter(
@@ -125,7 +126,7 @@ export function CatalogView() {
                 </div>
                 <p className="truncate text-xs text-mut">{[item.gameName, item.campaignName].filter(Boolean).join(" · ")}</p>
                 <p className="mt-1 text-xs text-mut">
-                  {[item.requiredMinutes ? `${item.requiredMinutes} мин просмотра` : item.requiredSubs ? SUB_HINT : null, upcomingIds.has(item.id) && item.startsAt ? `Начало: ${dateTimeText(item.startsAt)}` : timeLeft(item.endsAt, now)]
+                  {[item.requiredMinutes ? `${item.requiredMinutes} мин просмотра` : item.requiredSubs ? SUB_HINT : null, catalogPeriod(item, generatedAt) === "upcoming" && item.startsAt ? `Начало: ${dateTimeText(item.startsAt)}` : timeLeft(item.endsAt, now)]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>

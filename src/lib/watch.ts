@@ -34,14 +34,29 @@ export async function claimDrop(accessToken: string, instanceId: string): Promis
   return CLAIM_OK.has(data.claimDropRewards?.status ?? "");
 }
 
+type User = { id: string; login: string; displayName?: string | null; profileImageURL?: string | null; stream?: { id?: string; createdAt?: string; game?: { id?: string; name?: string } | null } | null; channel?: { communityPointsSettings?: { name?: string | null; image?: { url2x?: string | null } | null; defaultImage?: { url2x?: string | null } | null } | null; self?: { viewerMilestones?: { category?: string; value?: string }[] | null; communityPoints?: { balance?: number | null; availableClaim?: { id?: string | null } | null } | null } | null } | null };
+
+const USER_FIELDS = "id login displayName profileImageURL(width: 70) stream { id createdAt game { id name } } channel { communityPointsSettings { name image { url2x } defaultImage { url2x } } self { viewerMilestones { category value } communityPoints { balance availableClaim { id } } } }";
+const USERS_PER_QUERY = 15; // GQL root alias limit
+
 // null when there is no such user.
 export async function fetchChannel(accessToken: string, login: string): Promise<Channel | null> {
-  type User = { id: string; login: string; displayName?: string | null; profileImageURL?: string | null; stream?: { id?: string; createdAt?: string; game?: { id?: string; name?: string } | null } | null; channel?: { communityPointsSettings?: { name?: string | null; image?: { url2x?: string | null } | null; defaultImage?: { url2x?: string | null } | null } | null; self?: { viewerMilestones?: { category?: string; value?: string }[] | null; communityPoints?: { balance?: number | null; availableClaim?: { id?: string | null } | null } | null } | null } | null };
-  const data = await gql<{ user: User | null }>(
-    accessToken,
-    `query { user(login: ${JSON.stringify(login)}) { id login displayName profileImageURL(width: 70) stream { id createdAt game { id name } } channel { communityPointsSettings { name image { url2x } defaultImage { url2x } } self { viewerMilestones { category value } communityPoints { balance availableClaim { id } } } } } }`,
-  );
-  const u = data.user;
+  return (await fetchChannels(accessToken, [login])).get(login) ?? null;
+}
+
+// By the login as given; null when there is no such user.
+export async function fetchChannels(accessToken: string, logins: string[]): Promise<Map<string, Channel | null>> {
+  const out = new Map<string, Channel | null>();
+  for (let i = 0; i < logins.length; i += USERS_PER_QUERY) {
+    const part = logins.slice(i, i + USERS_PER_QUERY);
+    const fields = part.map((login, n) => `c${n}: user(login: ${JSON.stringify(login)}) { ${USER_FIELDS} }`);
+    const data = await gql<Record<string, User | null>>(accessToken, `query { ${fields.join("\n")} }`);
+    part.forEach((login, n) => out.set(login, toChannel(data[`c${n}`])));
+  }
+  return out;
+}
+
+function toChannel(u: User | null | undefined): Channel | null {
   if (!u?.id) return null;
   const since = u.stream?.createdAt ? new Date(u.stream.createdAt) : null;
   return {

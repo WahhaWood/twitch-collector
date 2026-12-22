@@ -25,6 +25,7 @@ const ERROR_TEXT: Record<string, string> = {
   too_soon: "Обновляли меньше минуты назад",
   reconnect_required: "Сначала подключите аккаунт заново",
   sync_in_progress: "Синхронизация уже идёт",
+  timeout: "Синхронизация не уложилась во время",
   token_expired: "Токен истёк, подключите аккаунт заново",
   rate_limited: "Twitch ограничил запросы, попробуйте позже",
   unavailable: "Twitch недоступен, попробуйте позже",

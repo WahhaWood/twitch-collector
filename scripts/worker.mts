@@ -1,4 +1,5 @@
 // Watch worker: `npm run worker`. Runs until stopped (Ctrl+C); see src/lib/worker.ts.
+import { errorLog } from "../src/lib/errors";
 import { pruneOldRows } from "../src/lib/sync";
 import { stopAll, tick, TICK_MS } from "../src/lib/worker";
 
@@ -20,10 +21,10 @@ while (running) {
     prunedAt = started;
     await pruneOldRows().then(
       () => console.log("pruned old rows"),
-      (e) => console.error("prune failed:", e instanceof Error ? (e.cause instanceof Error ? e.cause.message : e.message.slice(0, 120)) : "unknown"),
+      (e) => console.error("prune failed:", errorLog(e)),
     );
   }
-  await tick(started).catch((e) => console.error("tick failed:", e instanceof Error ? e.message : "unknown"));
+  await tick(started).catch((e) => console.error("tick failed:", errorLog(e)));
   const wait = TICK_MS - (Date.now() - started);
   for (let t = 0; running && t < wait; t += 500) await new Promise((r) => setTimeout(r, 500));
 }

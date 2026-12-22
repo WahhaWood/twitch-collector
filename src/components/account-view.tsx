@@ -48,15 +48,16 @@ export function sortProgress(items: ProgressItem[]) {
 }
 
 export function AccountView({ id }: { id: string }) {
-  const key = `/api/accounts/${id}/progress`;
-  const { data, error, mutate } = useSWR<ProgressResponse>(key, fetcher, { refreshInterval: POLL_MS });
-  const sync = useSync(Number(id), () => mutate());
   const [filter, setFilter] = useState<Filter>("active");
+  // The full list runs to thousands of rows; it is fetched only while it is shown.
+  const key = `/api/accounts/${id}/progress${filter === "all" ? "?all=1" : ""}`;
+  const { data, error, mutate } = useSWR<ProgressResponse>(key, fetcher, { refreshInterval: POLL_MS, keepPreviousData: true });
+  const sync = useSync(Number(id), () => mutate());
   const now = useNow();
   const [toggling, setToggling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  if (error) {
+  if (error && !data) {
     return <ErrorBox>{error instanceof ApiError && error.status === 404 ? "Аккаунт не найден" : "Не удалось загрузить прогресс"}</ErrorBox>;
   }
   if (!data) return <Skeleton rows={4} />;

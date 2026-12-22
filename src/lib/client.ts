@@ -25,8 +25,8 @@ export type WorkerStatus = {
   detail?: string | null;
 };
 
-// The worker writes `watchingAt` every tick; older than this means it is not running.
-export const WORKER_STALE_MS = 2 * 60_000;
+// The worker writes `watchingAt` about once a minute; older than this means it is not running.
+export const WORKER_STALE_MS = 3 * 60_000;
 
 // Worker is up when it touched the account recently; an account backing off after an error is still "up".
 export function workerUp(a: Pick<Account, "watchingAt">, now: number): boolean {
@@ -173,7 +173,6 @@ export type CatalogItem = {
   endsAt: string | null;
   requiredMinutes: number | null;
   requiredSubs: number | null;
-  lastSeenAt: string;
 };
 
 export class ApiError extends Error {

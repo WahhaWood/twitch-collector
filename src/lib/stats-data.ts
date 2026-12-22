@@ -17,6 +17,7 @@ import {
   summarizeCampaigns,
   syncHealth,
   totals,
+  watchableIds,
   watchedPerSync,
 } from "./stats";
 
@@ -36,6 +37,22 @@ export async function loadAccounts(userId: number) {
     .from(twitchAccounts)
     .where(eq(twitchAccounts.userId, userId))
     .orderBy(asc(twitchAccounts.id));
+}
+
+const SEEN_MS = 7 * 24 * 60 * MIN;
+
+const notEnded = (now: Date) => or(isNull(campaigns.endsAt), gt(campaigns.endsAt, now));
+
+// Progress rows worth loading: anything started, claimed or marked, and open campaigns Twitch still shows. The rest
+// (thousands of channel badges nobody streams now, or that ended untouched) only cost traffic. Expects progress joined with campaigns.
+export function relevantRewards(now: Date) {
+  return or(
+    inArray(progress.status, ["in_progress", "claimed"]),
+    gt(progress.minutesWatched, 0),
+    gt(progress.subsCurrent, 0),
+    sql`exists (select 1 from ${wantedRewards} where ${wantedRewards.accountId} = ${progress.accountId} and ${wantedRewards.campaignId} = ${progress.campaignId})`,
+    and(notEnded(now), gt(campaigns.lastSeenAt, new Date(now.getTime() - SEEN_MS))),
+  );
 }
 
 // `openOnly`: skip campaigns that already ended (the worker and the plan never act on them).
@@ -63,7 +80,12 @@ export async function loadItems(accountIds: number[], now = new Date(), openOnly
     })
     .from(progress)
     .innerJoin(campaigns, eq(campaigns.id, progress.campaignId))
-    .where(and(inArray(progress.accountId, accountIds), openOnly ? and(excludeFuture ? or(isNull(campaigns.startsAt), lte(campaigns.startsAt, now)) : undefined, or(isNull(campaigns.endsAt), gt(campaigns.endsAt, now))) : undefined));
+    .where(and(
+      inArray(progress.accountId, accountIds),
+      relevantRewards(now),
+      openOnly ? notEnded(now) : undefined,
+      openOnly && excludeFuture ? or(isNull(campaigns.startsAt), lte(campaigns.startsAt, now)) : undefined,
+    ));
   return rows.map((r) => ({ ...r, status: effectiveStatus(r.status, r.endsAt, now) }));
 }
 
@@ -174,7 +196,7 @@ export async function buildStats(userId: number, days: number, tz: string, now =
       };
     }),
     risks,
-    sync: syncHealth(runs),
+    sync: syncHealth(runs, now),
     recentRewards: recentRewards.map((r) => ({ ...r, accountName: names.get(r.accountId) ?? "" })),
   };
 }
@@ -223,8 +245,7 @@ export async function buildPlan(userId: number, now = new Date()) {
     true,
     true,
   );
-  const campaignIds = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
-  const live = await loadLive(campaignIds, now);
+  const live = await loadLive(watchableIds(items), now);
   const skipped = await loadSkipped(accounts.map((a) => a.id), now, true);
   const wanted = await loadWanted(accounts.filter((a) => a.farmSelected).map((a) => a.id));
   return {

@@ -4,13 +4,14 @@ import { twitchAccounts } from "@/db/schema";
 import { isCronAuthorized } from "@/lib/accounts";
 import { apiError } from "@/lib/auth";
 import { env } from "@/lib/env";
-import { pruneOldRows, syncAccount } from "@/lib/sync";
+import { errorLog } from "@/lib/errors";
+import { pruneOldRows, syncAccount, type SyncResult } from "@/lib/sync";
 
 export const maxDuration = 60;
 
 const BATCH = 5;
 const STALE_MS = 15 * 60_000;
-const BUDGET_MS = 40_000; // stop starting new accounts well before maxDuration
+const BUDGET_MS = 25_000; // no new account after this: one sync takes 10-30 s and Vercel kills the function at maxDuration
 
 // Called by GitHub Actions on a schedule; the next run picks up whatever this one did not reach.
 export async function POST(req: Request) {
@@ -34,8 +35,13 @@ export async function POST(req: Request) {
   const results = [];
   for (const { id } of due) {
     if (Date.now() - started > BUDGET_MS) break;
-    results.push({ accountId: id, ...(await syncAccount(id)) });
+    const result = await syncAccount(id).catch((e): SyncResult => {
+      console.error("cron sync failed", id, errorLog(e));
+      return { status: "failed", code: "internal" };
+    });
+    results.push({ accountId: id, ...result });
   }
-  await pruneOldRows();
+  // Housekeeping only; the worker prunes too. A failure here must not turn finished syncs into a 500.
+  await pruneOldRows().catch((e) => console.error("prune failed", errorLog(e)));
   return Response.json({ results });
 }

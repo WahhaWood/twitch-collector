@@ -4,23 +4,32 @@
 // Every account touch goes through the DB, so the web app sees what the worker does via twitch_accounts.watching / worker_status.
 //
 // Adaptive behaviour (each piece is a small pure function below, covered by tests):
-// - accounts run in parallel; an account that fails backs off exponentially (backoffMs) without holding up the others;
+// - accounts run in parallel; an account that fails backs off exponentially (backoffMs) without holding up the others
+//   and keeps watching what it already has open;
+// - syncs run in the background, so watching never waits for them; every connected account is synced, watching or not,
+//   because GitHub drops most runs of the sync cron;
 // - a lost stream is tolerated for MAX_MISSES beats, then its channel rests for OFFLINE_TTL_MS;
 // - a drops campaign whose minutes do not grow is retried on another channel (stallAction), then skipped for a cooldown;
+//   only a sync that succeeded after the window closed can prove that;
 // - the account is synced when the next reward should be earned (syncDueAt), so it is claimed within minutes;
 // - the plan is refreshed faster while a followed streamer is offline (planInterval).
+import { createHmac } from "node:crypto";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "@/db";
 import { skippedCampaigns, streakChannels, twitchAccounts, type WatchTarget, type WorkerStatus } from "@/db/schema";
 import { loadItems, loadLive, loadSkipped, loadWanted } from "./stats-data";
-import { campaignKey, onlyWanted, plan, type StatItem } from "./stats";
+import { campaignKey, onlyWanted, plan, type StatItem, watchableIds } from "./stats";
+import { env } from "./env";
+import { errorCode, errorLog, publicLog } from "./errors";
 import { notify } from "./notify";
 import { syncAccount, withFreshToken } from "./sync";
 import { TwitchError } from "./twitch";
-import { type Channel, claimPoints, fetchChannel, fetchPlaylistUrl, headNewSegments, sendMinuteWatched } from "./watch";
+import { type Channel, claimPoints, fetchChannel, fetchChannels, fetchPlaylistUrl, headNewSegments, sendMinuteWatched } from "./watch";
 
 export const TICK_MS = 20_000;
 const ACCOUNTS_REFRESH_MS = 60_000; // account list is re-read this often: the DB egress cap is the real limit
+const ACCOUNTS_MAX_AGE_MS = 10 * 60_000; // while the DB is down, the last list is good for this long
+const HEARTBEAT_MS = 45_000; // an unchanged status is written this often; the UI calls the worker dead after 3 minutes
 export const MAX_WATCH = 2; // Twitch counts watch time on at most two channels at once
 export const STREAK_GOAL_SECONDS = 7 * 60;
 const PLAN_MS = 5 * 60_000;
@@ -63,7 +72,14 @@ type Watch = Candidate & {
 type State = {
   watches: Watch[];
   plannedAt: number;
+  // Start of the last sync, and of the last one that succeeded.
   syncedAt: number;
+  okSyncAt: number;
+  syncing: Promise<void> | null;
+  // Progress rows change only with a sync; `key` tells which data they were read from.
+  items: { key: string; rows: StatItem[] } | null;
+  // What was last written to the account row, to skip repeated writes.
+  saved: { json: string; at: number };
   chestsAt: number;
   // login -> until when it is considered offline
   offline: Map<string, number>;
@@ -76,7 +92,9 @@ type State = {
   config: string;
   failures: number;
   alerted: boolean;
+  expired: boolean;
   retryAt: number;
+  error: string | null;
   idle: { reason: WorkerStatus["reason"]; detail: string | null };
 };
 
@@ -176,6 +194,10 @@ const newState = (): State => ({
   watches: [],
   plannedAt: 0,
   syncedAt: 0,
+  okSyncAt: 0,
+  syncing: null,
+  items: null,
+  saved: { json: "", at: 0 },
   chestsAt: 0,
   offline: new Map(),
   strikes: new Map(),
@@ -184,7 +206,9 @@ const newState = (): State => ({
   config: "",
   failures: 0,
   alerted: false,
+  expired: false,
   retryAt: 0,
+  error: null,
   idle: { reason: "ok", detail: null },
 });
 function rest(state: State, login: string, now: number) {
@@ -193,21 +217,32 @@ function rest(state: State, login: string, now: number) {
   state.strikes.set(login, strikes + 1);
 }
 const ALERT_AFTER_FAILURES = 5;
-const log = (a: Account, msg: string) => console.log(`${new Date().toISOString()} [${a.login}] ${msg}`);
 
-let cache: { at: number; accounts: Account[]; streaks: Streak[]; wanted: Map<number, Set<number>> } | undefined;
+// Logs of the hosted worker are public: accounts go by id and channels by a keyed tag that only stays the same between lines.
+const log = (a: Account, msg: string) => console.log(`${new Date().toISOString()} [${publicLog() ? `#${a.id}` : a.login}] ${msg}`);
+const channelName = (login: string) =>
+  publicLog() ? `ch-${createHmac("sha256", env().SESSION_SECRET).update(login).digest("hex").slice(0, 6)}` : login;
 
-async function loadAccounts(now: number) {
+type Loaded = { at: number; freshAt: number; accounts: Account[]; streaks: Streak[]; wanted: Map<number, Set<number>> };
+let cache: Loaded | undefined;
+
+async function loadAccounts(now: number): Promise<Loaded> {
   if (cache && now - cache.at < ACCOUNTS_REFRESH_MS) return cache;
-  const accounts = await db()
-    .select()
-    .from(twitchAccounts)
-    .where(and(inArray(twitchAccounts.status, ["active", "error"]), isNotNull(twitchAccounts.accessTokenEnc)));
-  const streaks = accounts.length
-    ? await db().select().from(streakChannels).where(inArray(streakChannels.accountId, accounts.map((a) => a.id)))
-    : [];
-  const wanted = await loadWanted(accounts.filter((a) => a.farmSelected).map((a) => a.id));
-  cache = { at: now, accounts, streaks, wanted };
+  try {
+    const accounts = await db()
+      .select()
+      .from(twitchAccounts)
+      .where(and(inArray(twitchAccounts.status, ["active", "error"]), isNotNull(twitchAccounts.accessTokenEnc)));
+    const streaks = accounts.length
+      ? await db().select().from(streakChannels).where(inArray(streakChannels.accountId, accounts.map((a) => a.id)))
+      : [];
+    const wanted = await loadWanted(accounts.filter((a) => a.farmSelected).map((a) => a.id));
+    cache = { at: now, freshAt: now, accounts, streaks, wanted };
+  } catch (e) {
+    if (!cache || now - cache.freshAt > ACCOUNTS_MAX_AGE_MS) throw e;
+    console.error("account list not refreshed:", errorLog(e));
+    cache.at = now;
+  }
   return cache;
 }
 
@@ -218,7 +253,11 @@ export async function tick(now = Date.now()) {
     accounts.map((a) => tickAccount(a, streaks.filter((s) => s.accountId === a.id), a.farmSelected ? (wanted.get(a.id) ?? new Set()) : null, now)),
   );
   // Accounts that left the list (disconnected, expired) stop being watched.
-  for (const id of states.keys()) if (!accounts.some((a) => a.id === id)) states.delete(id);
+  for (const id of [...states.keys()]) {
+    if (accounts.some((a) => a.id === id)) continue;
+    states.delete(id);
+    await setWatching(id, null, null).catch((e) => console.error("status not cleared:", errorLog(e)));
+  }
 }
 
 // `wanted`: rewards marked to farm while "only selected" is on; null = farm everything.
@@ -226,54 +265,97 @@ async function tickAccount(a: Account, mine: Streak[], wanted: ReadonlySet<numbe
   const state = states.get(a.id) ?? newState();
   states.set(a.id, state);
   if (!a.autoWatch && !mine.length) {
-    if (a.watching?.length || a.workerStatus) await setWatching(a.id, null, null);
-    states.delete(a.id);
-    return;
-  }
-  if (now < state.retryAt) {
-    // Backing off after an error: keep the heartbeat so the UI shows "retrying", not "worker is down".
-    await db().update(twitchAccounts).set({ watchingAt: new Date() }).where(eq(twitchAccounts.id, a.id)).catch(() => undefined);
-    return;
-  }
-  try {
-    await runAccount(a, mine, wanted, state, now);
-    state.failures = 0;
-    state.alerted = false;
-  } catch (e) {
-    state.failures++;
-    state.retryAt = now + backoffMs(state.failures);
-    const code = errorCode(e);
-    log(a, `error: ${code}, retry in ${Math.round(backoffMs(state.failures) / 1000)} s`);
-    state.plannedAt = 0;
     state.watches = [];
-    if (e instanceof TwitchError && e.code === "unauthorized") {
-      await db().update(twitchAccounts).set({ status: "expired" }).where(eq(twitchAccounts.id, a.id));
-      await notify(`twitch-collector: токен ${a.login} протух, нужен повторный вход`);
-    } else if (state.failures >= ALERT_AFTER_FAILURES && !state.alerted) {
-      state.alerted = true;
-      await notify(`twitch-collector: ${a.login} — ${state.failures} ошибок подряд (${code})`);
+    state.plannedAt = 0;
+    if (syncDue(a, state, now)) void startSync(a, state, now);
+    if (a.watching || a.workerStatus) {
+      await setWatching(a.id, null, null).then(
+        () => Object.assign(a, { watching: null, workerStatus: null }),
+        (e) => log(a, `status not cleared: ${errorLog(e)}`),
+      );
     }
-    await setWatching(a.id, [], { state: "error", reason: "error", retryAt: new Date(state.retryAt).toISOString(), detail: code }).catch(() => undefined);
+    return;
+  }
+  const planning = now >= state.retryAt;
+  try {
+    if (planning) await prepare(a, mine, wanted, state, now);
+    await keepWatching(a, mine, state, now);
+    if (planning) Object.assign(state, { failures: 0, alerted: false, error: null });
+  } catch (e) {
+    await failed(a, state, e, now);
+  }
+  await report(a, state, now).catch((e) => log(a, `status not saved: ${errorLog(e)}`));
+}
+
+// Open channels survive an error (they are watched while planning backs off); only a rejected token closes them.
+async function failed(a: Account, state: State, e: unknown, now: number) {
+  state.failures++;
+  state.retryAt = now + backoffMs(state.failures);
+  state.plannedAt = 0;
+  state.error = errorCode(e);
+  log(a, `error: ${errorLog(e)}, retry in ${Math.round(backoffMs(state.failures) / 1000)} s`);
+  if (e instanceof TwitchError && e.code === "unauthorized") {
+    state.watches = [];
+    // The generation guards an account the user has reconnected since this copy was read.
+    const [expired] = await db()
+      .update(twitchAccounts)
+      .set({ status: "expired" })
+      .where(and(eq(twitchAccounts.id, a.id), eq(twitchAccounts.credentialGeneration, a.credentialGeneration)))
+      .returning({ id: twitchAccounts.id })
+      .catch(() => []);
+    cache = undefined;
+    if (expired) await alertExpired(a, state);
+  } else if (state.failures >= ALERT_AFTER_FAILURES && !state.alerted) {
+    state.alerted = true;
+    await notify(`twitch-collector: ${a.login} — ${state.failures} ошибок подряд (${state.error})`);
   }
 }
 
-// Drizzle wraps database errors as "Failed query: <sql>"; the reason is in `cause`.
-function errorCode(e: unknown): string {
-  if (e instanceof TwitchError) return e.code;
-  if (!(e instanceof Error)) return "unknown";
-  const cause = e.cause instanceof Error ? e.cause : null;
-  if (!cause) return e.message;
-  const pg = cause as Error & { code?: string };
-  return `db: ${pg.code ? `${pg.code} ` : ""}${cause.message} (${e.message.slice(0, 80)}…)`;
+async function alertExpired(a: Account, state: State) {
+  if (state.expired) return;
+  state.expired = true;
+  await notify(`twitch-collector: токен ${a.login} протух, нужен повторный вход`);
 }
 
-async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<number> | null, state: State, now: number) {
-  const due = syncDueAt(state.syncedAt, state.watches.map((w) => w.etaAt));
-  if (a.autoWatch && now >= due) {
-    state.syncedAt = now;
-    const r = await syncAccount(a.id);
-    if (r.status !== "skipped") log(a, `sync ${r.status}${r.code ? ` ${r.code}` : ""}${r.claimed ? `, claimed ${r.claimed}` : ""}`);
-    state.plannedAt = 0; // fresh progress and live channels
+function syncDue(a: Account, state: State, now: number): boolean {
+  if (state.syncing) return false;
+  if (a.autoWatch) return now >= syncDueAt(state.syncedAt, state.watches.map((w) => w.etaAt));
+  return now >= Math.max(state.syncedAt, a.lastSyncedAt?.getTime() ?? 0) + SYNC_MS;
+}
+
+// Never rejects. A finished sync makes the plan stale: progress and live channels are new.
+function startSync(a: Account, state: State, now: number): Promise<void> {
+  state.syncedAt = now;
+  state.syncing = syncAccount(a.id)
+    .then(async (r) => {
+      if (r.status !== "skipped") log(a, `sync ${r.status}${r.code ? ` ${r.code}` : ""}${r.claimed ? `, claimed ${r.claimed}` : ""}`);
+      if (r.status === "ok") {
+        state.okSyncAt = now;
+        state.plannedAt = 0;
+      }
+      if (r.code === "token_expired") {
+        cache = undefined;
+        await alertExpired(a, state);
+      }
+    })
+    .catch((e) => log(a, `sync error: ${errorLog(e)}`))
+    .finally(() => {
+      state.syncing = null;
+    });
+  return state.syncing;
+}
+
+async function progressRows(a: Account, state: State, now: number): Promise<StatItem[]> {
+  const key = `${a.lastSyncedAt?.getTime()}|${state.okSyncAt}|${state.config}`;
+  if (state.items?.key !== key) state.items = { key, rows: await loadItems([a.id], new Date(now), true) };
+  return state.items.rows;
+}
+
+async function prepare(a: Account, streaks: Streak[], wanted: ReadonlySet<number> | null, state: State, now: number) {
+  if (syncDue(a, state, now)) {
+    const first = a.autoWatch && !state.syncedAt;
+    const sync = startSync(a, state, now);
+    if (first) await sync; // the first plan and its minute baselines need current data
   }
   const config = `${a.autoWatch}|${wanted ? [...wanted].sort().join(",") : "all"}|${streaks.map((s) => `${s.id}${s.points ? "p" : ""}`).join(",")}`;
   const waiting = streaks.some((s) => !s.live);
@@ -281,14 +363,16 @@ async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<num
     state.config = config;
     await replan(a, streaks, wanted, state, now);
   }
+}
 
+async function keepWatching(a: Account, streaks: Streak[], state: State, now: number) {
   for (const w of [...state.watches]) {
     const ok = await beat(a, w, now);
     const elapsed = Math.min(now - w.beatAt, 2 * TICK_MS) / 1000;
     w.beatAt = now;
     if (!ok) {
       if (++w.misses < MAX_MISSES) continue; // a hiccup, not a lost stream
-      log(a, `lost ${w.login}`);
+      log(a, `lost ${channelName(w.login)}`);
       rest(state, w.login, now);
       state.watches = state.watches.filter((x) => x !== w);
       state.plannedAt = 0;
@@ -297,15 +381,14 @@ async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<num
     w.misses = 0;
     const s = streaks.find((x) => x.login === w.login);
     if (s && s.watchedSeconds < STREAK_GOAL_SECONDS) {
-      const seconds = Math.round(s.watchedSeconds + elapsed);
-      await db().update(streakChannels).set({ watchedSeconds: seconds }).where(eq(streakChannels.id, s.id));
-      s.watchedSeconds = seconds;
-      if (seconds >= STREAK_GOAL_SECONDS) {
-        log(a, `streak goal reached on ${w.login}`);
+      s.watchedSeconds = Math.round(s.watchedSeconds + elapsed);
+      if (s.watchedSeconds >= STREAK_GOAL_SECONDS) {
+        log(a, `streak goal reached on ${channelName(w.login)}`);
         state.plannedAt = 0;
         if (w.kind === "streak" && s.points) w.kind = "points"; // stays open for channel points, no reconnect
         else if (w.kind === "streak") state.watches = state.watches.filter((x) => x !== w);
       }
+      await db().update(streakChannels).set({ watchedSeconds: s.watchedSeconds }).where(eq(streakChannels.id, s.id));
     }
   }
   if (a.autoClaimPoints && state.watches.length && now - state.chestsAt >= CHEST_CHECK_MS) {
@@ -313,42 +396,70 @@ async function runAccount(a: Account, streaks: Streak[], wanted: ReadonlySet<num
     await claimChests(a, streaks, state.watches);
   }
   await checkProgress(a, state, now);
+}
+
+async function report(a: Account, state: State, now: number) {
   const targets = state.watches.map(({ kind, login, displayName, campaignName, reward, avatarUrl }) => ({ kind, login, displayName, campaignName, reward, avatarUrl }));
-  await setWatching(a.id, targets, {
-    state: targets.length ? "watching" : "idle",
-    reason: targets.length ? "ok" : state.idle.reason,
-    detail: targets.length ? null : state.idle.detail,
-  });
+  const status: WorkerStatus = targets.length
+    ? { state: "watching", reason: "ok", detail: null }
+    : state.error
+      ? { state: "error", reason: "error", retryAt: new Date(state.retryAt).toISOString(), detail: state.error }
+      : { state: "idle", reason: state.idle.reason, detail: state.idle.detail };
+  const json = JSON.stringify([targets, status]);
+  if (json === state.saved.json && now - state.saved.at < HEARTBEAT_MS) return;
+  await setWatching(a.id, targets, status);
+  state.saved = { json, at: now };
+}
+
+type StreakUpdate = Partial<Pick<Streak, "live" | "displayName" | "avatarUrl" | "streakCount" | "pointsBalance" | "pointsIconUrl" | "pointsName" | "broadcastId" | "liveSince" | "watchedSeconds">>;
+
+// What a fresh look at the channel changes in its row; a new broadcast starts the watched time over.
+export function streakChanges(s: Streak, ch: Channel | null): StreakUpdate {
+  const next: StreakUpdate = {
+    live: !!ch?.broadcastId,
+    ...(ch && {
+      displayName: ch.displayName,
+      avatarUrl: ch.avatarUrl,
+      streakCount: ch.watchStreak,
+      pointsBalance: ch.points?.balance ?? null,
+      pointsIconUrl: ch.pointsLook.iconUrl,
+      pointsName: ch.pointsLook.name,
+    }),
+    ...(ch?.broadcastId && ch.broadcastId !== s.broadcastId && { broadcastId: ch.broadcastId, liveSince: ch.liveSince, watchedSeconds: 0 }),
+  };
+  const same = (k: keyof StreakUpdate) => (next[k] instanceof Date ? next[k].getTime() === (s[k] as Date | null)?.getTime() : next[k] === s[k]);
+  return Object.fromEntries((Object.keys(next) as (keyof StreakUpdate)[]).filter((k) => !same(k)).map((k) => [k, next[k]]));
+}
+
+async function saveStreaks(streaks: Streak[], channels: Map<string, Channel | null>, now: number) {
+  const checkedAt = new Date(now);
+  const unchanged: number[] = [];
+  for (const s of streaks) {
+    const update = streakChanges(s, channels.get(s.login) ?? null);
+    if (Object.keys(update).length) await db().update(streakChannels).set({ ...update, checkedAt }).where(eq(streakChannels.id, s.id));
+    else unchanged.push(s.id);
+    Object.assign(s, update, { checkedAt });
+  }
+  if (unchanged.length) await db().update(streakChannels).set({ checkedAt }).where(inArray(streakChannels.id, unchanged));
 }
 
 // Refreshes live state of streak channels, picks targets and opens playlists for the new ones.
 async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number> | null, state: State, now: number) {
   state.plannedAt = now;
   await withFreshToken(a, async (token) => {
-    for (const s of streaks) {
-      const ch = await fetchChannel(token, s.login);
-      const changed = (ch?.broadcastId ?? s.broadcastId) !== s.broadcastId;
-      const update = {
-        live: !!ch?.broadcastId,
-        checkedAt: new Date(now),
-        ...(ch ? { displayName: ch.displayName, avatarUrl: ch.avatarUrl } : {}),
-        ...(ch ? { streakCount: ch.watchStreak, pointsBalance: ch.points?.balance ?? null, pointsIconUrl: ch.pointsLook.iconUrl, pointsName: ch.pointsLook.name } : {}),
-        ...(changed ? { broadcastId: ch!.broadcastId, liveSince: ch!.liveSince, watchedSeconds: 0 } : {}),
-      };
-      await db().update(streakChannels).set(update).where(eq(streakChannels.id, s.id));
-      Object.assign(s, update);
-    }
+    const channels = await fetchChannels(token, streaks.map((s) => s.login));
+    await saveStreaks(streaks, channels, now);
 
     let drops: Candidate[] = [];
     let items: StatItem[] = [];
     let watchable = 0;
     let starving: string[] = []; // watchable campaigns that have no usable live channel right now
     if (a.autoWatch) {
-      items = await loadItems([a.id], new Date(now), true);
-      const ids = [...new Set(items.map((i) => i.campaignExternalId).filter((v): v is string => !!v))];
-      const skipped = await loadSkipped([a.id], new Date(now));
+      items = await progressRows(a, state, now);
+      const skipped = new Set((await loadSkipped([a.id], new Date(now))).map((s) => s.campaignKey));
       // The stall baseline below needs every drop of the campaign; only the plan sees just the marked ones.
-      const p = plan(onlyWanted(items, marked), await loadLive(ids, new Date(now)), new Date(now), new Set(skipped.map((s) => s.campaignKey)));
+      const candidates = onlyWanted(items, marked).filter((i) => !skipped.has(campaignKey(i)));
+      const p = plan(candidates, await loadLive(watchableIds(candidates), new Date(now)), new Date(now));
       watchable = p.filter((i) => i.action === "watch" && i.risk !== "impossible").length;
       drops = dropCandidates(p, activeOffline(state.offline, now), state.tried);
       const served = new Set(drops.map((d) => d.campaignKey));
@@ -367,7 +478,7 @@ async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number>
     for (const c of wanted) {
       if (next.length >= MAX_WATCH) break;
       if (next.some((w) => w.login === c.login)) continue;
-      const ch = await fetchChannel(token, c.login);
+      const ch = channels.get(c.login) ?? (await fetchChannel(token, c.login));
       const url = ch?.broadcastId ? await fetchPlaylistUrl(token, c.login) : null;
       if (!ch?.broadcastId || !url) {
         if (c.kind !== "streak") rest(state, c.login, now);
@@ -389,7 +500,7 @@ async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number>
         minuteAt: 0,
         seen: new Set(),
       });
-      log(a, `watching ${c.login} (${c.kind === "drop" ? `drops: ${c.reward ?? "?"}, campaign ${c.campaignName ?? "?"}` : c.kind})`);
+      log(a, `watching ${channelName(c.login)} (${c.kind === "drop" ? `drops: ${c.reward ?? "?"}, campaign ${c.campaignName ?? "?"}` : c.kind})`);
     }
     state.watches = next;
     state.idle = {
@@ -402,40 +513,47 @@ async function replan(a: Account, streaks: Streak[], marked: ReadonlySet<number>
 // Claims bonus chests on the open channels and keeps the balance of streak channels fresh.
 // A Twitch hiccup here only skips this round: it must not stop the watching itself.
 async function claimChests(a: Account, streaks: Streak[], watches: Watch[]) {
+  const unlessRejected = (what: string) => (e: unknown) => {
+    if (e instanceof TwitchError && e.code === "unauthorized") throw e;
+    log(a, `${what} failed: ${errorLog(e)}`);
+    return null;
+  };
   await withFreshToken(a, async (token) => {
+    const channels = await fetchChannels(token, watches.map((w) => w.login)).catch(unlessRejected("chest check"));
     for (const w of watches) {
-      try {
-        const ch = await fetchChannel(token, w.login);
-        if (!ch?.points) continue;
-        let balance = ch.points.balance;
-        if (ch.points.claimId) {
-          const after = await claimPoints(token, ch.channelId, ch.points.claimId);
-          if (after !== null) {
-            balance = after;
-            log(a, `bonus chest on ${w.login}, balance ${after}`);
-          }
+      const ch = channels?.get(w.login);
+      if (ch?.broadcastId) {
+        // The streamer may have switched the game or restarted the broadcast; minutes must be reported for the current one.
+        w.broadcastId = ch.broadcastId;
+        w.game = ch.game;
+      }
+      if (!ch?.points) continue;
+      let balance = ch.points.balance;
+      if (ch.points.claimId) {
+        const after = await claimPoints(token, ch.channelId, ch.points.claimId).catch(unlessRejected("chest claim"));
+        if (after !== null) {
+          balance = after;
+          log(a, `bonus chest on ${channelName(w.login)}${publicLog() ? "" : `, balance ${after}`}`);
         }
-        const s = streaks.find((x) => x.login === w.login);
-        if (s && s.pointsBalance !== balance) {
-          await db().update(streakChannels).set({ pointsBalance: balance }).where(eq(streakChannels.id, s.id));
-          s.pointsBalance = balance;
-        }
-      } catch (e) {
-        if (e instanceof TwitchError && e.code === "unauthorized") throw e;
-        log(a, `chest check on ${w.login} failed: ${e instanceof TwitchError ? e.code : "unknown"}`);
+      }
+      const s = streaks.find((x) => x.login === w.login);
+      if (s && s.pointsBalance !== balance) {
+        await db().update(streakChannels).set({ pointsBalance: balance }).where(eq(streakChannels.id, s.id));
+        s.pointsBalance = balance;
       }
     }
   });
 }
 
-// Every check window of drops watching: fresh sync, then rotate the channel or skip the campaign if its minutes did not move.
+// Every check window of drops watching: rotate the channel or skip the campaign if its minutes did not move. The verdict waits
+// for a successful sync started after the window closed; a failed or skipped one proves nothing and is retried.
 async function checkProgress(a: Account, state: State, now: number) {
   const due = state.watches.filter((w) => w.kind === "drop" && w.campaignKey && now - w.checkFrom >= w.checkAfter);
-  if (!due.length) return;
-  state.syncedAt = now;
-  await syncAccount(a.id);
-  const items = await loadItems([a.id], new Date(now), true);
-  for (const w of due) {
+  const judged = due.filter((w) => state.okSyncAt >= w.checkFrom + w.checkAfter);
+  if (judged.length < due.length && !state.syncing && now - state.syncedAt >= SYNC_MIN_GAP_MS) void startSync(a, state, now);
+  if (!judged.length) return;
+  const items = await progressRows(a, state, now);
+  for (const w of judged) {
     const key = w.campaignKey!;
     const current = campaignMinutes(items, key);
     if (!stalled(w.baseline, current)) {
@@ -454,7 +572,7 @@ async function checkProgress(a: Account, state: State, now: number) {
     state.watches = state.watches.filter((x) => x !== w);
     state.plannedAt = 0;
     if (stallAction(tried.size, alternatives) === "rotate") {
-      log(a, `no progress on ${w.campaignName ?? key} via ${w.login}, trying another channel`);
+      log(a, `no progress on ${w.campaignName ?? key} via ${channelName(w.login)}, trying another channel`);
       continue;
     }
     log(a, `no progress on ${w.campaignName ?? key} after ${tried.size} channel(s), skipping for a while`);
@@ -491,6 +609,8 @@ async function setWatching(accountId: number, watching: WatchTarget[] | null, st
 }
 
 export async function stopAll() {
-  for (const id of states.keys()) await setWatching(id, null, null);
+  await Promise.all([...states.values()].map((s) => s.syncing));
+  for (const id of states.keys()) await setWatching(id, null, null).catch((e) => console.error("status not cleared:", errorLog(e)));
   states.clear();
+  cache = undefined;
 }

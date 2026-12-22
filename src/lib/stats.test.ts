@@ -254,9 +254,14 @@ describe("aggregates", () => {
       finishedAt: new Date(h(-1).getTime() + sec * 1000),
       errorCode,
     });
-    const s = syncHealth([run("ok", 2), run("ok", 4), run("failed", 1, "rate_limited"), run("ok", 0, "account_connected")]);
+    const s = syncHealth([run("ok", 2), run("ok", 4), run("failed", 1, "rate_limited"), run("ok", 0, "account_connected")], now);
     expect(s).toMatchObject({ runs: 3, ok: 2, failed: 1, avgSeconds: 3, lastError: { code: "rate_limited" } });
     expect(s.okRate).toBeCloseTo(2 / 3);
+  });
+
+  it("counts an abandoned sync run as failed and ignores one still going", () => {
+    const open = (minutesAgo: number) => ({ status: null, startedAt: new Date(now.getTime() - minutesAgo * 60_000), finishedAt: null, errorCode: null });
+    expect(syncHealth([open(11), open(1)], now)).toMatchObject({ runs: 1, ok: 0, failed: 1, okRate: 0, lastError: { code: "timeout" } });
   });
 
   it("totals statuses and remaining work", () => {

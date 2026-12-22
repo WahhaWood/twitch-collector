@@ -9,6 +9,7 @@ import {
   type ChannelsData,
   CHANNELS_PER_QUERY,
   channelsQuery,
+  type GqlCampaign,
   INVENTORY_QUERY,
   type InventoryData,
   type LiveChannelRow,
@@ -21,6 +22,7 @@ import {
   streamsQuery,
 } from "./drops";
 import { env } from "./env";
+import { errorLog } from "./errors";
 import { gql, refreshTokens, TwitchError } from "./twitch";
 import { claimDrop } from "./watch";
 
@@ -28,6 +30,8 @@ const LOCK_MS = 60_000;
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const STREAM_PAGES = 45; // ~1300 live drops-enabled streams (~12 s): reaches every game that has drops, not just the biggest
 const MAX_CHANNELS = 250;
+const CHANNEL_QUERIES_AT_ONCE = 4;
+const REFRESH_RACE_MS = 2000;
 const STREAMS_TTL_MS = 5 * 60_000; // the stream list is the same for everyone; the worker syncs far more often than it changes
 
 export type SyncResult = { status: "ok" | "failed" | "skipped"; code?: string; claimed?: number };
@@ -44,13 +48,17 @@ export async function fetchDropSources(accessToken: string) {
 
   const edges = await fetchStreams(accessToken);
   const channels = pickChannels(edges).slice(0, MAX_CHANNELS);
-  const campaigns = [];
+  const campaigns: GqlCampaign[] = [];
   const live: LiveChannelRow[] = [];
-  for (let i = 0; i < channels.length; i += CHANNELS_PER_QUERY) {
-    const ids = channels.slice(i, i + CHANNELS_PER_QUERY);
-    const data = await gql<ChannelsData>(accessToken, channelsQuery(ids));
-    campaigns.push(...channelCampaigns(data));
-    live.push(...toLiveChannels(edges, ids, data));
+  const batches: string[][] = [];
+  for (let i = 0; i < channels.length; i += CHANNELS_PER_QUERY) batches.push(channels.slice(i, i + CHANNELS_PER_QUERY));
+  for (let i = 0; i < batches.length; i += CHANNEL_QUERIES_AT_ONCE) {
+    const group = batches.slice(i, i + CHANNEL_QUERIES_AT_ONCE);
+    const answers = await Promise.all(group.map((ids) => gql<ChannelsData>(accessToken, channelsQuery(ids))));
+    answers.forEach((data, n) => {
+      campaigns.push(...channelCampaigns(data));
+      live.push(...toLiveChannels(edges, group[n], data));
+    });
   }
   const known = [...(inventory.currentUser?.inventory?.dropCampaignsInProgress ?? []), ...campaigns];
   live.push(...allowedLive(known, edges));
@@ -58,9 +66,24 @@ export async function fetchDropSources(accessToken: string) {
 }
 
 let streamsCache: { at: number; edges: StreamEdge[] } | null = null;
+let streamsLoading: Promise<StreamEdge[]> | null = null;
 
-async function fetchStreams(accessToken: string): Promise<StreamEdge[]> {
-  if (streamsCache && Date.now() - streamsCache.at < STREAMS_TTL_MS) return streamsCache.edges;
+// Accounts syncing at the same time share one load. When it fails, the next one retries with its own token:
+// the error may be about the first account only.
+export async function fetchStreams(accessToken: string): Promise<StreamEdge[]> {
+  for (;;) {
+    if (streamsCache && Date.now() - streamsCache.at < STREAMS_TTL_MS) return streamsCache.edges;
+    if (!streamsLoading) {
+      streamsLoading = loadStreams(accessToken).finally(() => {
+        streamsLoading = null;
+      });
+      return streamsLoading;
+    }
+    await streamsLoading.catch(() => undefined);
+  }
+}
+
+async function loadStreams(accessToken: string): Promise<StreamEdge[]> {
   const edges: StreamEdge[] = [];
   let after: string | undefined;
   for (let page = 0; page < STREAM_PAGES; page++) {
@@ -122,7 +145,7 @@ export async function syncAccount(accountId: number): Promise<SyncResult> {
       await tx.update(syncRuns).set({ finishedAt: new Date(), status: owner ? "failed" : "partial",
         errorCode: result.code, errorSummary: owner ? summary(e) : null }).where(eq(syncRuns.id, run.id));
     });
-    if (!(e instanceof TwitchError)) console.error("sync failed", accountId);
+    if (!(e instanceof TwitchError)) console.error("sync failed", accountId, errorLog(e));
   }
   return result;
 }
@@ -152,42 +175,59 @@ async function claimReady(
 }
 
 // Refreshes ahead of expiry, and once more on a 401; a second rejection means the account must reconnect.
+// The site, the cron and the worker share the tokens and Twitch may accept a refresh token only once, so tokens
+// another process has already saved are taken from the database instead of refreshing or giving up.
 export async function withFreshToken<T>(account: Account, fn: (token: string) => Promise<T>): Promise<T> {
   const key = env().TOKEN_ENC_KEY;
   let token = decrypt(account.accessTokenEnc!, key);
   let refreshed = false;
+  const owner = and(eq(twitchAccounts.id, account.id),
+    eq(twitchAccounts.credentialGeneration, account.credentialGeneration), isNotNull(twitchAccounts.accessTokenEnc));
+  const adoptSaved = async () => {
+    const [current] = await db().select().from(twitchAccounts).where(owner);
+    if (!current?.accessTokenEnc) throw new Error("Account connection changed during token refresh");
+    if (current.accessTokenEnc === account.accessTokenEnc) return false;
+    Object.assign(account, current);
+    token = decrypt(current.accessTokenEnc, key);
+    return true;
+  };
   const refresh = async () => {
+    if (await adoptSaved()) return;
     if (!account.refreshTokenEnc) throw new TwitchError("unauthorized", "No refresh token");
-    const tokens = await refreshTokens(decrypt(account.refreshTokenEnc, key));
+    let tokens;
+    try {
+      tokens = await refreshTokens(decrypt(account.refreshTokenEnc, key));
+    } catch (e) {
+      if (!(e instanceof TwitchError) || e.code !== "unauthorized") throw e;
+      await new Promise((r) => setTimeout(r, REFRESH_RACE_MS)); // the process that won the race may still be saving
+      if (!(await adoptSaved())) throw e;
+      refreshed = true;
+      return;
+    }
     const fresh = {
       accessTokenEnc: encrypt(tokens.accessToken, key),
       refreshTokenEnc: tokens.refreshToken ? encrypt(tokens.refreshToken, key) : account.refreshTokenEnc,
       tokenExpiresAt: tokens.expiresAt,
     };
-    const owner = and(eq(twitchAccounts.id, account.id),
-      eq(twitchAccounts.credentialGeneration, account.credentialGeneration), isNotNull(twitchAccounts.accessTokenEnc));
     const [saved] = await db().update(twitchAccounts).set(fresh)
       .where(and(owner, eq(twitchAccounts.accessTokenEnc, account.accessTokenEnc!))).returning({ id: twitchAccounts.id });
+    refreshed = true;
     if (!saved) {
-      const [current] = await db().select().from(twitchAccounts).where(owner);
-      if (!current?.accessTokenEnc) throw new Error("Account connection changed during token refresh");
-      Object.assign(account, current);
-      token = decrypt(current.accessTokenEnc, key);
-      refreshed = true;
+      await adoptSaved();
       return;
     }
     Object.assign(account, fresh); // the worker keeps accounts cached between ticks
     token = tokens.accessToken;
-    refreshed = true;
   };
 
   if (account.tokenExpiresAt && account.tokenExpiresAt.getTime() - Date.now() < REFRESH_MARGIN_MS) await refresh();
-  try {
-    return await fn(token);
-  } catch (e) {
-    if (!(e instanceof TwitchError) || e.code !== "unauthorized" || refreshed) throw e;
-    await refresh();
-    return fn(token);
+  for (;;) {
+    try {
+      return await fn(token);
+    } catch (e) {
+      if (!(e instanceof TwitchError) || e.code !== "unauthorized" || refreshed) throw e;
+      await refresh();
+    }
   }
 }
 
@@ -205,6 +245,8 @@ export function historyEntry(prev: Prev | undefined, next: Prev): { delta: numbe
 
 type Transaction = Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0];
 
+// Accounts share the live_channels and campaigns rows. Every sync locks them in key order: two syncs that take
+// the same rows in different orders deadlock.
 async function store(tx: Transaction, accountId: number, parsed: Parsed, now: Date) {
   if (parsed.rewards.length) {
     await tx
@@ -234,7 +276,7 @@ async function store(tx: Transaction, accountId: number, parsed: Parsed, now: Da
   if (!parsed.drops.length) return;
   const rows = await tx
     .insert(campaigns)
-    .values(parsed.drops.map((d) => ({ ...d, lastSeenAt: now })))
+    .values(byKey(parsed.drops, (d) => d.externalId).map((d) => ({ ...d, lastSeenAt: now })))
     .onConflictDoUpdate({
       target: campaigns.externalId,
       set: {
@@ -268,7 +310,7 @@ async function store(tx: Transaction, accountId: number, parsed: Parsed, now: Da
   const before = await tx
     .select({ campaignId: progress.campaignId, minutesWatched: progress.minutesWatched, status: progress.status })
     .from(progress)
-    .where(eq(progress.accountId, accountId));
+    .where(and(eq(progress.accountId, accountId), inArray(progress.campaignId, values.map((v) => v.campaignId))));
   const prev = new Map(before.map((b) => [b.campaignId, b]));
   const history = values.flatMap((v) => {
     const entry = historyEntry(prev.get(v.campaignId), v);
@@ -294,7 +336,12 @@ async function store(tx: Transaction, accountId: number, parsed: Parsed, now: Da
 
 // One statement must not touch the same key twice.
 function dedupeLive(rows: LiveChannelRow[]) {
-  return [...new Map(rows.map((r) => [`${r.campaignExternalId}:${r.channelId}`, r])).values()];
+  const key = (r: LiveChannelRow) => `${r.campaignExternalId}:${r.channelId}`;
+  return byKey([...new Map(rows.map((r) => [key(r), r])).values()], key);
+}
+
+function byKey<T>(rows: T[], key: (row: T) => string): T[] {
+  return rows.toSorted((a, b) => (key(a) < key(b) ? -1 : 1));
 }
 
 function summary(e: unknown): string {
