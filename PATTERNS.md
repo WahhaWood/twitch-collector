@@ -19,3 +19,8 @@
 - Баллы канала через raw GQL с TV-токеном: `user.channel.self.communityPoints { balance availableClaim { id } }`, забор `claimCommunityPoints(input:{channelID,claimID})` → `currentPoints` (`src/lib/watch.ts` claimPoints). Баллы начисляются за наш `minute-watched`.
 - `next start` (production) подхватывает `.env.production.local` = боевая база и SESSION_SECRET. Локальные проверки API — через `next dev` (только `.env.local`).
 - Фарм только отмеченных: фильтр `onlyWanted()` применять только ко входу `plan()`; `campaignMinutes` для сторожа — по всем наградам кампании, иначе базовая линия и текущее значение несравнимы (`src/lib/worker.ts` replan).
+- Ошибку в лог, статус или уведомление — только через `errorCode()` / `errorLog()` (`src/lib/errors.ts`): в `message` у Drizzle лежит запрос с параметрами, у postgres.js — адрес базы.
+- Общие для аккаунтов строки (`campaigns`, `live_channels`) вставлять отсортированными по ключу (`byKey` в `src/lib/sync.ts`): параллельные sync в разном порядке взаимно блокируются (воспроизведено: 12 сбоев из 24).
+- Twitch GQL: `user(login)` тоже до 15 алиасов в запросе (17 → 400) — `fetchChannels` в `src/lib/watch.ts`.
+- Проверка собранного приложения без прод-базы: переменные окружения процесса важнее `.env.production.local`, поэтому перед `next build` / `next start` экспортировать локальный `DATABASE_URL` и тестовые секреты. curl к изменяющим API: заголовки `Origin` и `Sec-Fetch-Site: same-origin`.
+- Цикл воркера тестируется целиком через `tick(now)` с подменёнными базой и Twitch (`src/lib/worker-loop.test.ts`).
