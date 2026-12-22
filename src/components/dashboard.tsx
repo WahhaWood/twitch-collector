@@ -59,7 +59,7 @@ export function Dashboard({ name }: { name: string }) {
   );
   const hello = `${now ? greeting(new Date(now).getHours()) : "Здравствуйте"}, ${name}`;
 
-  if (error) return <ErrorBox>Не удалось загрузить аккаунты</ErrorBox>;
+  if (error && !data) return <ErrorBox>Не удалось загрузить аккаунты</ErrorBox>;
   if (!accounts) return <Skeleton />;
   if (!accounts.length) return <Onboarding hello={hello} onConnected={() => mutateAccounts()} />;
 
@@ -105,7 +105,7 @@ export function Dashboard({ name }: { name: string }) {
         </section>
       )}
 
-      {plan.error ? <ErrorBox>Не удалось составить план</ErrorBox> : plan.data ? <Timeline plan={plan.data} now={now} onChange={() => plan.mutate()} /> : <Skeleton rows={2} />}
+      {plan.error && !plan.data ? <ErrorBox>Не удалось составить план</ErrorBox> : plan.data ? <Timeline plan={plan.data} now={now} onChange={() => plan.mutate()} /> : <Skeleton rows={2} />}
 
       <Accounts accounts={accounts} progress={progress.data} now={now} />
     </div>
@@ -498,12 +498,16 @@ function Timeline({ plan, now, onChange }: { plan: PlanResponse; now: number; on
   );
 }
 
-function setSkipped(accountId: number, key: string, name: string | null) {
-  return api(`/api/accounts/${accountId}/skipped`, {
-    method: name ? "POST" : "DELETE",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(name ? { key, name } : { key }),
-  }).catch(() => undefined);
+async function setSkipped(accountId: number, key: string, name: string | null) {
+  try {
+    await api(`/api/accounts/${accountId}/skipped`, {
+      method: name ? "POST" : "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(name ? { key, name } : { key }),
+    });
+  } catch {
+    alert("Не удалось сохранить. Попробуйте ещё раз.");
+  }
 }
 
 function TimelineRow({ row, left, onChange }: { row: Row_; left: number; onChange: () => unknown }) {

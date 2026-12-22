@@ -26,7 +26,7 @@ export function StatsView() {
   return (
     <div className="flex flex-col gap-4">
       <Segmented options={RANGES} value={days} onChange={setDays} label="Период" />
-      {error ? (
+      {error && !data ? (
         <ErrorBox>Не удалось загрузить статистику</ErrorBox>
       ) : !data ? (
         <Skeleton rows={5} />

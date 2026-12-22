@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { api, ApiError } from "@/lib/client";
 import { errorText } from "@/lib/format";
 import { Button, Card, ErrorBox } from "./ui";
@@ -28,30 +28,40 @@ export function ConnectTwitch({ disabled, onConnected }: { disabled?: boolean; o
   }
 
   const device = state.step === "waiting" ? state.device : null;
+  // Not an effect dependency: a parent re-render during the last poll would drop its answer, and the code works only once.
+  const connected = useEffectEvent(() => onConnected());
   useEffect(() => {
     if (!device) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
+    const deadline = Date.now() + device.expiresIn * 1000;
+    const again = () => {
+      timer = setTimeout(poll, device.interval * 1000);
+    };
     const poll = async () => {
       try {
         const res = await api<{ status: string }>("/api/twitch/device/poll", { method: "POST" });
         if (cancelled) return;
         if (res.status === "pending") {
-          timer = setTimeout(poll, device.interval * 1000);
+          again();
           return;
         }
         setState({ step: "done" });
-        onConnected();
+        connected();
       } catch (e) {
-        if (!cancelled) setState({ step: "error", message: message(e) });
+        if (cancelled) return;
+        // A hiccup of the network or of Twitch: the code is still valid.
+        const temporary = !(e instanceof ApiError) || e.code === "twitch_error";
+        if (temporary && Date.now() < deadline) again();
+        else setState({ step: "error", message: message(e) });
       }
     };
-    timer = setTimeout(poll, device.interval * 1000);
+    again();
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [device, onConnected]);
+  }, [device]);
 
   if (device) {
     return (

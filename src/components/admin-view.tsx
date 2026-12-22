@@ -33,7 +33,7 @@ export function AdminView() {
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (error) return <ErrorBox>{error instanceof ApiError && error.status === 403 ? "Только для администратора" : "Не удалось загрузить пользователей"}</ErrorBox>;
+  if (error && !data) return <ErrorBox>{error instanceof ApiError && error.status === 403 ? "Только для администратора" : "Не удалось загрузить пользователей"}</ErrorBox>;
   if (!data) return <Skeleton />;
 
   async function run(fn: () => Promise<void>) {

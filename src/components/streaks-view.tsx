@@ -22,7 +22,7 @@ export function StreaksView() {
       отдельно от автопросмотра дропсов.
     </PageHead>
   );
-  if (error) return <ErrorBox>Не удалось загрузить серии просмотра</ErrorBox>;
+  if (error && !data) return <ErrorBox>Не удалось загрузить серии просмотра</ErrorBox>;
   if (!data) return <><div>{head}</div><Skeleton /></>;
   if (!data.accounts.length) {
     return (
@@ -90,7 +90,7 @@ function AccountStreaks({ account, channels, goalSeconds, now, onChange }: {
       await api("/api/streaks", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ accountId: account.id, login: login.replace(/^.*twitch\.tv\//, "").replace(/^@/, "") }),
+        body: JSON.stringify({ accountId: account.id, login: login.trim().replace(/^.*twitch\.tv\//, "").replace(/^@/, "").replace(/[/?#].*$/, "") }),
       });
       setLogin("");
     } catch (e) {
@@ -101,14 +101,18 @@ function AccountStreaks({ account, channels, goalSeconds, now, onChange }: {
     }
   }
 
-  async function setPoints(c: StreakChannel, points: boolean) {
-    await api(`/api/streaks/${c.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ points }) }).catch(() => null);
+  async function change(request: Promise<unknown>) {
+    setErr(null);
+    await request.catch(() => setErr("Не удалось сохранить изменение"));
     await onChange();
   }
 
+  async function setPoints(c: StreakChannel, points: boolean) {
+    await change(api(`/api/streaks/${c.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ points }) }));
+  }
+
   async function remove(c: StreakChannel) {
-    await api(`/api/streaks/${c.id}`, { method: "DELETE" }).catch(() => null);
-    await onChange();
+    await change(api(`/api/streaks/${c.id}`, { method: "DELETE" }));
   }
 
   return (

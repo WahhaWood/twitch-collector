@@ -22,7 +22,7 @@ export function AccountsView() {
   const refresh = useCallback(() => mutate(), [mutate]);
   const now = useNow();
 
-  if (error) return <ErrorBox>Не удалось загрузить аккаунты</ErrorBox>;
+  if (error && !data) return <ErrorBox>Не удалось загрузить аккаунты</ErrorBox>;
   if (!data) return <Skeleton />;
 
   const accounts = data.accounts.filter((a) => a.status !== "revoked");
