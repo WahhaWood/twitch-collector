@@ -190,6 +190,7 @@ export function activeOffline(offline: Map<string, number>, now: number): Set<st
 }
 
 const states = new Map<number, State>();
+let syncQueue: Promise<void> = Promise.resolve();
 const newState = (): State => ({
   watches: [],
   plannedAt: 0,
@@ -279,7 +280,7 @@ async function tickAccount(a: Account, mine: Streak[], wanted: FarmFilter, now: 
   const planning = now >= state.retryAt;
   try {
     if (planning) await prepare(a, mine, wanted, state, now);
-    await keepWatching(a, mine, state, now);
+    await keepWatching(a, mine, state, now, planning);
     if (planning) Object.assign(state, { failures: 0, alerted: false, error: null });
   } catch (e) {
     await failed(a, state, e, now);
@@ -323,25 +324,29 @@ function syncDue(a: Account, state: State, now: number): boolean {
   return now >= Math.max(state.syncedAt, a.lastSyncedAt?.getTime() ?? 0) + SYNC_MS;
 }
 
-// Never rejects. A finished sync makes the plan stale: progress and live channels are new.
+// Never rejects. Syncs run one at a time in this process so accounts share the fresh stream list
+// and do not contend for DB connections or shared catalog rows. A finished sync makes the plan stale.
 function startSync(a: Account, state: State, now: number): Promise<void> {
   state.syncedAt = now;
-  state.syncing = syncAccount(a.id)
-    .then(async (r) => {
-      if (r.status !== "skipped") log(a, `sync ${r.status}${r.code ? ` ${r.code}` : ""}${r.claimed ? `, claimed ${r.claimed}` : ""}`);
-      if (r.status === "ok") {
-        state.okSyncAt = now;
-        state.plannedAt = 0;
-      }
-      if (r.code === "token_expired") {
-        cache = undefined;
-        await alertExpired(a, state);
-      }
-    })
-    .catch((e) => log(a, `sync error: ${errorLog(e)}`))
-    .finally(() => {
-      state.syncing = null;
-    });
+  const job = syncQueue.then(() =>
+    syncAccount(a.id)
+      .then(async (r) => {
+        if (r.status !== "skipped") log(a, `sync ${r.status}${r.code ? ` ${r.code}` : ""}${r.claimed ? `, claimed ${r.claimed}` : ""}`);
+        if (r.status === "ok") {
+          state.okSyncAt = now;
+          state.plannedAt = 0;
+        }
+        if (r.code === "token_expired") {
+          cache = undefined;
+          await alertExpired(a, state);
+        }
+      })
+      .catch((e) => log(a, `sync error: ${errorLog(e)}`)),
+  );
+  syncQueue = job;
+  state.syncing = job.finally(() => {
+    state.syncing = null;
+  });
   return state.syncing;
 }
 
@@ -365,7 +370,7 @@ async function prepare(a: Account, streaks: Streak[], wanted: FarmFilter, state:
   }
 }
 
-async function keepWatching(a: Account, streaks: Streak[], state: State, now: number) {
+async function keepWatching(a: Account, streaks: Streak[], state: State, now: number, planning: boolean) {
   for (const w of [...state.watches]) {
     const ok = await beat(a, w, now);
     const elapsed = Math.min(now - w.beatAt, 2 * TICK_MS) / 1000;
@@ -388,14 +393,18 @@ async function keepWatching(a: Account, streaks: Streak[], state: State, now: nu
         if (w.kind === "streak" && s.points) w.kind = "points"; // stays open for channel points, no reconnect
         else if (w.kind === "streak") state.watches = state.watches.filter((x) => x !== w);
       }
-      await db().update(streakChannels).set({ watchedSeconds: s.watchedSeconds }).where(eq(streakChannels.id, s.id));
+      await db()
+        .update(streakChannels)
+        .set({ watchedSeconds: s.watchedSeconds })
+        .where(eq(streakChannels.id, s.id))
+        .catch((e) => log(a, `streak time not saved: ${errorLog(e)}`));
     }
   }
   if (a.autoClaimPoints && state.watches.length && now - state.chestsAt >= CHEST_CHECK_MS) {
     state.chestsAt = now;
     await claimChests(a, streaks, state.watches);
   }
-  await checkProgress(a, state, now);
+  if (planning) await checkProgress(a, state, now);
 }
 
 async function report(a: Account, state: State, now: number) {
@@ -538,11 +547,15 @@ async function claimChests(a: Account, streaks: Streak[], watches: Watch[]) {
       }
       const s = streaks.find((x) => x.login === w.login);
       if (s && s.pointsBalance !== balance) {
-        await db().update(streakChannels).set({ pointsBalance: balance }).where(eq(streakChannels.id, s.id));
         s.pointsBalance = balance;
+        await db()
+          .update(streakChannels)
+          .set({ pointsBalance: balance })
+          .where(eq(streakChannels.id, s.id))
+          .catch((e) => log(a, `points not saved: ${errorLog(e)}`));
       }
     }
-  });
+  }).catch(unlessRejected("chest check"));
 }
 
 // Every check window of drops watching: rotate the channel or skip the campaign if its minutes did not move. The verdict waits
@@ -610,6 +623,7 @@ async function setWatching(accountId: number, watching: WatchTarget[] | null, st
 
 export async function stopAll() {
   await Promise.all([...states.values()].map((s) => s.syncing));
+  syncQueue = Promise.resolve();
   for (const id of states.keys()) await setWatching(id, null, null).catch((e) => console.error("status not cleared:", errorLog(e)));
   states.clear();
   cache = undefined;

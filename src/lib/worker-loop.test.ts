@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   updates: [] as { table: string; set: Record<string, unknown> }[],
   inserts: [] as Record<string, unknown>[],
   listFails: false,
+  streakUpdateFails: false,
   sync: vi.fn(),
   fetchChannels: vi.fn(),
   head: vi.fn(),
@@ -33,8 +34,11 @@ vi.mock("@/db", async () => {
       }),
       update: (t: Table) => ({
         set: (set: Record<string, unknown>) => {
-          m.updates.push({ table: getTableName(t), set });
-          const done = Promise.resolve([{ id: 1 }]);
+          const table = getTableName(t);
+          m.updates.push({ table, set });
+          const done = table === "streak_channels" && m.streakUpdateFails
+            ? Promise.reject(Object.assign(new Error("Failed query"), { cause: Object.assign(new Error("timeout"), { code: "57014" }) }))
+            : Promise.resolve([{ id: 1 }]);
           return { where: () => Object.assign(done, { returning: () => done }) };
         },
       }),
@@ -94,7 +98,7 @@ describe("worker loop", () => {
     await stopAll();
     vi.clearAllMocks();
     vi.unstubAllEnvs();
-    Object.assign(m, { accounts: [account()], streaks: [], updates: [], inserts: [], listFails: false });
+    Object.assign(m, { accounts: [account()], streaks: [], updates: [], inserts: [], listFails: false, streakUpdateFails: false });
     m.sync.mockReset().mockResolvedValue({ status: "ok" });
     m.head.mockReset().mockResolvedValue(true);
     m.fetchChannels.mockReset().mockImplementation(async (_: string, logins: string[]) => new Map(logins.map((l) => [l, channel(l)])));
@@ -165,6 +169,46 @@ describe("worker loop", () => {
     const text = [...log.mock.calls, ...error.mock.calls].flat().join("\n");
     expect(text).toMatch(/\[#1\] watching ch-[0-9a-f]{6}/);
     expect(text).not.toMatch(/private_login|\bone\b|\btwo\b/);
+  });
+
+  it("serializes background syncs across accounts", async () => {
+    m.accounts = [account({ id: 1, autoWatch: false }), account({ id: 2, login: "second", autoWatch: false })];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const finishes: (() => void)[] = [];
+    m.sync.mockImplementation(() => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve) => {
+        finishes.push(() => {
+          inFlight--;
+          resolve({ status: "ok" });
+        });
+      });
+    });
+    await tick(now);
+    await settle();
+    expect(m.sync).toHaveBeenCalledTimes(1);
+    expect(maxInFlight).toBe(1);
+    finishes.shift()!();
+    await settle();
+    await settle();
+    expect(m.sync).toHaveBeenCalledTimes(2);
+    expect(maxInFlight).toBe(1);
+    finishes.shift()!();
+    await settle();
+  });
+
+  it("does not escalate failures during backoff when streak saves fail", async () => {
+    m.streaks = [{ id: 4, accountId: 1, login: "s", displayName: "s", avatarUrl: null, live: true, broadcastId: "b1", liveSince: new Date(T0), watchedSeconds: 0, points: false }];
+    await run(TICK_MS);
+    m.streakUpdateFails = true;
+    m.loadItems.mockRejectedValue(Object.assign(new Error("Failed query"), { cause: Object.assign(new Error("timeout"), { code: "57014" }) }));
+    m.head.mockClear();
+    // 4 minutes covers backoff windows of 60 s + 120 s (at most 2 planning retries, never 5 alerts).
+    await run(4 * 60_000);
+    expect(m.head.mock.calls.length).toBeGreaterThan(20);
+    expect(m.notify).not.toHaveBeenCalled();
   });
 });
 

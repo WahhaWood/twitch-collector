@@ -26,13 +26,20 @@ import { errorLog } from "./errors";
 import { gql, refreshTokens, TwitchError } from "./twitch";
 import { claimDrop } from "./watch";
 
-const LOCK_MS = 60_000;
+const LOCK_MS = 2 * 60_000;
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const STREAM_PAGES = 45; // ~1300 live drops-enabled streams (~12 s): reaches every game that has drops, not just the biggest
 const MAX_CHANNELS = 250;
 const CHANNEL_QUERIES_AT_ONCE = 4;
 const REFRESH_RACE_MS = 2000;
 const STREAMS_TTL_MS = 5 * 60_000; // the stream list is the same for everyone; the worker syncs far more often than it changes
+const UPSERT_BATCH = 200;
+const SELECT_BATCH = 500;
+const LIVE_TOUCH_MS = 5 * 60_000;
+const CAMPAIGN_TOUCH_MS = 6 * 60 * 60_000;
+const PROGRESS_TOUCH_MS = 5 * 60_000;
+const PRUNE_CAMPAIGNS_BATCH = 100;
+const PRUNE_CAMPAIGNS_ROUNDS = 3;
 
 export type SyncResult = { status: "ok" | "failed" | "skipped"; code?: string; claimed?: number };
 
@@ -119,12 +126,14 @@ export async function syncAccount(accountId: number): Promise<SyncResult> {
       const parsed = await fetchDrops(token, now);
       return { parsed, claimed: await claimReady(token, account.twitchUserId, parsed, account) };
     });
+    const campaignIds = await storeShared(fence, parsed, now);
     const saved = await db().transaction(async (tx) => {
-      // The guarded row update locks this generation through the whole snapshot.
+      // The guarded row update locks this generation through the account snapshot only;
+      // shared catalog rows (live_channels, campaigns) are already persisted outside.
       const [owner] = await tx.update(twitchAccounts)
         .set({ status: "active", lastSyncedAt: now, lockedUntil: null }).where(fence)
         .returning({ id: twitchAccounts.id });
-      if (owner) await store(tx, accountId, parsed, now);
+      if (owner) await storeAccount(tx, accountId, parsed, campaignIds, now);
       await tx.update(syncRuns).set({
         finishedAt: new Date(), status: owner ? "ok" : "partial",
         errorCode: owner ? null : "stale_sync",
@@ -244,94 +253,171 @@ export function historyEntry(prev: Prev | undefined, next: Prev): { delta: numbe
 }
 
 type Transaction = Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0];
+type Fence = ReturnType<typeof and>;
 
-// Accounts share the live_channels and campaigns rows. Every sync locks them in key order: two syncs that take
-// the same rows in different orders deadlock.
-async function store(tx: Transaction, accountId: number, parsed: Parsed, now: Date) {
-  if (parsed.rewards.length) {
-    await tx
-      .insert(rewards)
-      .values(parsed.rewards.map((r) => ({ accountId, ...r })))
+// Shared tables (live_channels, campaigns) are upserted outside the account transaction in small key-ordered batches
+// so concurrent syncs never hold the twitch_accounts row lock while waiting on shared rows. Unchanged rows are skipped
+// via setWhere to avoid redundant WAL / dead-tuple churn under DB load.
+async function storeShared(fence: Fence, parsed: Parsed, now: Date): Promise<Map<string, number>> {
+  const ids = new Map<string, number>();
+  if (!parsed.live.length && !parsed.drops.length) return ids;
+  const [alive] = await db().select({ id: twitchAccounts.id }).from(twitchAccounts).where(fence);
+  if (!alive) return ids;
+
+  if (parsed.live.length) {
+    const liveCutoff = new Date(now.getTime() - LIVE_TOUCH_MS);
+    for (const batch of chunks(dedupeLive(parsed.live), UPSERT_BATCH)) {
+      await db()
+        .insert(liveChannels)
+        .values(batch.map((l) => ({ ...l, seenAt: now })))
+        .onConflictDoUpdate({
+          target: [liveChannels.campaignExternalId, liveChannels.channelId],
+          set: {
+            login: sql`excluded.login`,
+            displayName: sql`excluded.display_name`,
+            title: sql`excluded.title`,
+            viewers: sql`excluded.viewers`,
+            avatarUrl: sql`excluded.avatar_url`,
+            seenAt: sql`excluded.seen_at`,
+          },
+          setWhere: or(
+            lt(liveChannels.seenAt, liveCutoff),
+            sql`${liveChannels.login} is distinct from excluded.login
+              or ${liveChannels.displayName} is distinct from excluded.display_name
+              or ${liveChannels.title} is distinct from excluded.title
+              or ${liveChannels.viewers} is distinct from excluded.viewers
+              or ${liveChannels.avatarUrl} is distinct from excluded.avatar_url`,
+          ),
+        });
+    }
+  }
+  if (!parsed.drops.length) return ids;
+
+  const campaignCutoff = new Date(now.getTime() - CAMPAIGN_TOUCH_MS);
+  const drops = byKey(parsed.drops, (d) => d.externalId);
+  for (const batch of chunks(drops, UPSERT_BATCH)) {
+    await db()
+      .insert(campaigns)
+      .values(batch.map((d) => ({ ...d, lastSeenAt: now })))
       .onConflictDoUpdate({
-        target: [rewards.accountId, rewards.benefitId],
-        set: { name: sql`excluded.name`, imageUrl: sql`excluded.image_url`, awardedAt: sql`excluded.awarded_at` },
+        target: campaigns.externalId,
+        set: {
+          kind: sql`excluded.kind`,
+          name: sql`excluded.name`,
+          campaignName: sql`excluded.campaign_name`,
+          campaignExternalId: sql`excluded.campaign_external_id`,
+          accountLinkUrl: sql`excluded.account_link_url`,
+          gameName: sql`excluded.game_name`,
+          imageUrl: sql`excluded.image_url`,
+          startsAt: sql`excluded.starts_at`,
+          endsAt: sql`excluded.ends_at`,
+          requiredMinutes: sql`excluded.required_minutes`,
+          requiredSubs: sql`excluded.required_subs`,
+          lastSeenAt: sql`excluded.last_seen_at`,
+        },
+        setWhere: or(
+          lt(campaigns.lastSeenAt, campaignCutoff),
+          sql`${campaigns.kind} is distinct from excluded.kind
+            or ${campaigns.name} is distinct from excluded.name
+            or ${campaigns.campaignName} is distinct from excluded.campaign_name
+            or ${campaigns.campaignExternalId} is distinct from excluded.campaign_external_id
+            or ${campaigns.accountLinkUrl} is distinct from excluded.account_link_url
+            or ${campaigns.gameName} is distinct from excluded.game_name
+            or ${campaigns.imageUrl} is distinct from excluded.image_url
+            or ${campaigns.startsAt} is distinct from excluded.starts_at
+            or ${campaigns.endsAt} is distinct from excluded.ends_at
+            or ${campaigns.requiredMinutes} is distinct from excluded.required_minutes
+            or ${campaigns.requiredSubs} is distinct from excluded.required_subs`,
+        ),
       });
   }
-  if (parsed.live.length) {
-    await tx
-      .insert(liveChannels)
-      .values(dedupeLive(parsed.live).map((l) => ({ ...l, seenAt: now })))
-      .onConflictDoUpdate({
-        target: [liveChannels.campaignExternalId, liveChannels.channelId],
-        set: {
-          login: sql`excluded.login`,
-          displayName: sql`excluded.display_name`,
-          title: sql`excluded.title`,
-          viewers: sql`excluded.viewers`,
-          avatarUrl: sql`excluded.avatar_url`,
-          seenAt: sql`excluded.seen_at`,
-        },
-      });
+  for (const batch of chunks(drops.map((d) => d.externalId), SELECT_BATCH)) {
+    const rows = await db()
+      .select({ id: campaigns.id, externalId: campaigns.externalId })
+      .from(campaigns)
+      .where(inArray(campaigns.externalId, batch));
+    for (const r of rows) ids.set(r.externalId, r.id);
+  }
+  return ids;
+}
+
+async function storeAccount(tx: Transaction, accountId: number, parsed: Parsed, ids: Map<string, number>, now: Date) {
+  if (parsed.rewards.length) {
+    for (const batch of chunks(byKey(parsed.rewards, (r) => r.benefitId), UPSERT_BATCH)) {
+      await tx
+        .insert(rewards)
+        .values(batch.map((r) => ({ accountId, ...r })))
+        .onConflictDoUpdate({
+          target: [rewards.accountId, rewards.benefitId],
+          set: { name: sql`excluded.name`, imageUrl: sql`excluded.image_url`, awardedAt: sql`excluded.awarded_at` },
+          setWhere: sql`${rewards.name} is distinct from excluded.name
+            or ${rewards.imageUrl} is distinct from excluded.image_url
+            or ${rewards.awardedAt} is distinct from excluded.awarded_at`,
+        });
+    }
   }
   if (!parsed.drops.length) return;
-  const rows = await tx
-    .insert(campaigns)
-    .values(byKey(parsed.drops, (d) => d.externalId).map((d) => ({ ...d, lastSeenAt: now })))
-    .onConflictDoUpdate({
-      target: campaigns.externalId,
-      set: {
-        kind: sql`excluded.kind`,
-        name: sql`excluded.name`,
-        campaignName: sql`excluded.campaign_name`,
-        campaignExternalId: sql`excluded.campaign_external_id`,
-        accountLinkUrl: sql`excluded.account_link_url`,
-        gameName: sql`excluded.game_name`,
-        imageUrl: sql`excluded.image_url`,
-        startsAt: sql`excluded.starts_at`,
-        endsAt: sql`excluded.ends_at`,
-        requiredMinutes: sql`excluded.required_minutes`,
-        requiredSubs: sql`excluded.required_subs`,
-        lastSeenAt: sql`excluded.last_seen_at`,
-      },
-    })
-    .returning({ id: campaigns.id, externalId: campaigns.externalId });
-  const ids = new Map(rows.map((r) => [r.externalId, r.id]));
-  const values = parsed.progress.map((p) => ({
-    accountId,
-    campaignId: ids.get(p.externalId)!,
-    minutesWatched: p.minutesWatched,
-    subsCurrent: p.subsCurrent,
-    status: p.status,
-    accountConnected: p.accountConnected,
-    source: "twitch" as const,
-    fetchedAt: now,
-  }));
+  const values = parsed.progress
+    .map((p) => ({
+      accountId,
+      campaignId: ids.get(p.externalId),
+      minutesWatched: p.minutesWatched,
+      subsCurrent: p.subsCurrent,
+      status: p.status,
+      accountConnected: p.accountConnected,
+      source: "twitch" as const,
+      fetchedAt: now,
+    }))
+    .filter((v): v is Omit<typeof v, "campaignId"> & { campaignId: number } => v.campaignId !== undefined);
+  if (!values.length) return;
 
-  const before = await tx
-    .select({ campaignId: progress.campaignId, minutesWatched: progress.minutesWatched, status: progress.status })
-    .from(progress)
-    .where(and(eq(progress.accountId, accountId), inArray(progress.campaignId, values.map((v) => v.campaignId))));
-  const prev = new Map(before.map((b) => [b.campaignId, b]));
+  const prev = new Map<number, Prev>();
+  for (const batch of chunks(values.map((v) => v.campaignId), SELECT_BATCH)) {
+    const before = await tx
+      .select({ campaignId: progress.campaignId, minutesWatched: progress.minutesWatched, status: progress.status })
+      .from(progress)
+      .where(and(eq(progress.accountId, accountId), inArray(progress.campaignId, batch)));
+    for (const b of before) prev.set(b.campaignId, b);
+  }
   const history = values.flatMap((v) => {
     const entry = historyEntry(prev.get(v.campaignId), v);
     return entry ? [{ accountId, campaignId: v.campaignId, minutesWatched: v.minutesWatched, status: v.status, delta: entry.delta, at: now }] : [];
   });
-  if (history.length) await tx.insert(progressHistory).values(history);
+  for (const batch of chunks(history, UPSERT_BATCH)) {
+    await tx.insert(progressHistory).values(batch);
+  }
 
-  await tx
-    .insert(progress)
-    .values(values)
-    .onConflictDoUpdate({
-      target: [progress.accountId, progress.campaignId],
-      set: {
-        minutesWatched: sql`excluded.minutes_watched`,
-        subsCurrent: sql`excluded.subs_current`,
-        status: sql`excluded.status`,
-        source: sql`excluded.source`,
-        accountConnected: sql`excluded.account_connected`,
-        fetchedAt: sql`excluded.fetched_at`,
-      },
-    });
+  const progressCutoff = new Date(now.getTime() - PROGRESS_TOUCH_MS);
+  for (const batch of chunks(values, UPSERT_BATCH)) {
+    await tx
+      .insert(progress)
+      .values(batch)
+      .onConflictDoUpdate({
+        target: [progress.accountId, progress.campaignId],
+        set: {
+          minutesWatched: sql`excluded.minutes_watched`,
+          subsCurrent: sql`excluded.subs_current`,
+          status: sql`excluded.status`,
+          source: sql`excluded.source`,
+          accountConnected: sql`excluded.account_connected`,
+          fetchedAt: sql`excluded.fetched_at`,
+        },
+        setWhere: or(
+          lt(progress.fetchedAt, progressCutoff),
+          sql`${progress.minutesWatched} is distinct from excluded.minutes_watched
+            or ${progress.subsCurrent} is distinct from excluded.subs_current
+            or ${progress.status} is distinct from excluded.status
+            or ${progress.source} is distinct from excluded.source
+            or ${progress.accountConnected} is distinct from excluded.account_connected`,
+        ),
+      });
+  }
+}
+
+function chunks<T>(rows: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size));
+  return out;
 }
 
 // One statement must not touch the same key twice.
@@ -358,20 +444,28 @@ export async function pruneOldRows(now = new Date()) {
   // The stats page shows at most 90 days.
   await db().delete(progressHistory).where(lt(progressHistory.at, new Date(now.getTime() - 100 * 24 * 60 * 60_000)));
   const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60_000);
+  // Skip campaigns seen within the last day so a concurrent sync's storeShared -> storeAccount
+  // cannot race with deletion on the campaign FK.
   const eligible = and(
     lt(campaigns.endsAt, weekAgo),
+    lt(campaigns.lastSeenAt, dayAgo),
     sql`not exists (select 1 from ${progress} where ${progress.campaignId} = ${campaigns.id}
       and (${progress.status} in ('claimed', 'in_progress') or coalesce(${progress.minutesWatched}, 0) > 0 or coalesce(${progress.subsCurrent}, 0) > 0))`,
     sql`not exists (select 1 from ${progressHistory} where ${progressHistory.campaignId} = ${campaigns.id})`,
     sql`not exists (select 1 from ${wantedRewards} where ${wantedRewards.campaignId} = ${campaigns.id})`,
   );
-  await db().transaction(async (tx) => {
-    // Snapshots upsert the parent before writing children, and new associations
-    // take a conflicting FK key-share lock. Re-evaluate using a fresh statement
-    // snapshot after locking the parent rows, then use its FK cascades.
-    const rows = await tx.select({ id: campaigns.id }).from(campaigns).where(eligible)
-      .orderBy(campaigns.id).limit(500).for("update", { skipLocked: true });
-    if (rows.length) await tx.delete(campaigns)
-      .where(and(inArray(campaigns.id, rows.map((row) => row.id)), eligible));
-  }, { isolationLevel: "read committed" });
+  for (let round = 0; round < PRUNE_CAMPAIGNS_ROUNDS; round++) {
+    const deleted = await db().transaction(async (tx) => {
+      // Snapshots upsert the parent before writing children, and new associations
+      // take a conflicting FK key-share lock. Re-evaluate using a fresh statement
+      // snapshot after locking the parent rows, then use its FK cascades.
+      const rows = await tx.select({ id: campaigns.id }).from(campaigns).where(eligible)
+        .orderBy(campaigns.id).limit(PRUNE_CAMPAIGNS_BATCH).for("update", { skipLocked: true });
+      if (!rows.length) return 0;
+      await tx.delete(campaigns)
+        .where(and(inArray(campaigns.id, rows.map((row) => row.id)), eligible));
+      return rows.length;
+    }, { isolationLevel: "read committed" });
+    if (deleted < PRUNE_CAMPAIGNS_BATCH) break;
+  }
 }
